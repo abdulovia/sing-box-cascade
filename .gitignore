@@ -1,0 +1,39 @@
+# secrets & keys — never commit
+*.pem
+*.key
+id_*
+*.p12
+*.import.json
+*.import.yaml
+*.import.yml
+clients/generated/
+.env
+.env.*
+!.env.example
+
+# your own inventory and topology: copy the *.example* files, edit, keep out of git
+/cascade.yml
+ansible/inventory/hosts.ini
+inventory/servers.json
+*.local.yml
+*.local.json
+
+# ansible
+*.retry
+.cache/
+
+# sing-box state
+cache.db
+
+# logs
+*.log
+
+# AI assistant session state
+.zcode/
+
+# os / editor / python
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.ruff_cache/

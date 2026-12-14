@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Fake /usr/bin/security for the pb tests: keeps the items in a JSON file (FAKE_KC_FILE).
+
+Behaves like the real `security -w`: printable data is printed as is, data with non-printable bytes (line breaks in
+keys) comes out as a hex string.
+"""
+import json
+import os
+import string
+import sys
+
+path = os.environ["FAKE_KC_FILE"]
+db = json.load(open(path)) if os.path.exists(path) else {}
+args = sys.argv[1:]
+PRINTABLE = set(string.printable) - set("\x0b\x0c")
+
+
+def save():
+    json.dump(db, open(path, "w"))
+
+
+def opt(name):
+    return args[args.index(name) + 1]
+
+
+def emit(value):
+    if all(c in PRINTABLE and c != "\n" and c != "\t" for c in value):
+        sys.stdout.write(value + "\n")
+    else:
+        sys.stdout.write(value.encode().hex() + "\n")
+
+
+cmd = args[0]
+if cmd == "find-generic-password":
+    key = f"{opt('-s')}/{opt('-a')}"
+    if key in db:
+        emit(db[key])
+        sys.exit(0)
+    sys.stderr.write("security: SecKeychainSearchCopySpecific: The specified item could not be found in the keychain.\n")
+    sys.exit(44)
+if cmd == "add-generic-password":
+    db[f"{opt('-s')}/{opt('-a')}"] = opt("-w")
+    save()
+    sys.exit(0)
+if cmd == "delete-generic-password":
+    existed = db.pop(f"{opt('-s')}/{opt('-a')}", None) is not None
+    save()
+    sys.exit(0 if existed else 44)
+if cmd == "dump-keychain":
+    for key in db:
+        svc, acc = key.split("/", 1)
+        sys.stdout.write(f'keychain: "/fake/login.keychain-db"\nversion: 512\nclass: "genp"\nattributes:\n'
+                         f'    0x00000007 <blob>="{svc}"\n    0x00000008 <blob>=<NULL>\n'
+                         f'    "acct"<blob>="{acc}"\n    "svce"<blob>="{svc}"\n')
+    sys.exit(0)
+sys.exit(1)

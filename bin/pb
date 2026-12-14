@@ -1,0 +1,1505 @@
+#!/usr/bin/env python3
+"""pb — a local access broker for servers.
+
+Secrets (IP addresses, keys, passwords) live in the macOS Keychain; the index holds aliases and non-secret
+metadata only. Values are printed only by `show --reveal`, `kv get` and the askpass helper that feeds ssh.
+Documentation: docs/pb.md
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import getpass
+import json
+import os
+import re
+import secrets
+import select
+import shlex
+import shutil
+import socket
+import string
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+__version__ = "0.1.0"
+SERVICE = os.environ.get("PB_SERVICE", "dev.patchbay.pb")
+ALIAS_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+FIELD_RE = re.compile(r"^[a-z0-9][a-z0-9_]{0,62}$")
+KV_PATH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,254}$")
+KV_PREFIX = "kv/"
+META_FIELDS = ("provider", "region", "role", "tags", "ssh_user", "ssh_port", "auth", "jump",
+               "panel_url", "website", "tariff")
+PANEL_FIELDS = ("panel_user", "panel_pass")  # hosting account credentials go to the Keychain; the panel URL to the index
+SECRET_FIELDS = ("ip", "ssh_key", "ssh_pass") + PANEL_FIELDS + ("api_token",)
+ASKPASS_PROMPT_RE = re.compile(r"([^\s@'()]+)@([^\s:'\")]+)")
+CONFIG_FIELDS = ("inventory", "lang")
+
+
+# ---------- environment ----------
+
+def out(msg: str = "") -> None:
+    print(msg, flush=True)
+
+
+def err(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def die(msg: str, code: int = 1) -> None:
+    err(f"pb: {msg}")
+    sys.exit(code)
+
+
+def warn(msg: str) -> None:
+    err(f"pb: {msg}")
+
+
+def pb_home() -> Path:
+    env = os.environ.get("PB_HOME")
+    return Path(env).expanduser() if env else Path.home() / ".config" / "pb"
+
+
+# ---------- settings and language ----------
+
+_RU = {
+    "interrupted": "прервано",
+    "empty value": "пустое значение",
+    "cancelled": "отмена",
+    "added": "добавлен",
+    "already present": "уже есть",
+    " (created)": " (создан)",
+    "this is not macOS: pb expects /usr/bin/security (Keychain)": "это не macOS: pb рассчитан на /usr/bin/security (Keychain)",
+    "Include: {path} — {state}": "Include: {path} — {state}",
+    "Config: {path} (keys materialized: {n})": "Конфиг: {path} (ключей материализовано: {n})",
+    "Index: {path}{note}": "Индекс: {path}{note}",
+    "Next: pb add <alias>  ·  pb ls  ·  pb doctor": "Дальше: pb add <alias>  ·  pb ls  ·  pb doctor",
+    "lang = en | ru": "lang = en | ru",
+    "{key} saved to {path}": "{key} сохранено в {path}",
+    "{key}: {value}": "{key}: {value}",
+    "index: {path}": "индекс: {path}",
+    "usage: pb config [set inventory <file> | set lang en|ru]": "формат: pb config [set inventory <файл> | set lang en|ru]",
+    "usage: pb run [-s] <alias|alias/field|kv/path>... -- <command>": "формат: pb run [-s] <alias|alias/field|kv/path>... -- <команда>",
+    "usage: pb kv get|set|rm <path>  |  pb kv dump [prefix]  |  pb kv ls [prefix]":
+        "формат: pb kv get|set|rm <path>  |  pb kv dump [prefix]  |  pb kv ls [prefix]",
+    "index {path}: {error}": "индекс {path}: {error}",
+    "alias \"{alias}\": only [a-z0-9-], must start with a letter or digit, up to 63 characters":
+        "алиас «{alias}»: только [a-z0-9-], начинать с буквы/цифры, до 63 символов",
+    "field \"{field}\": only [a-z0-9_]": "поле «{field}»: только [a-z0-9_]",
+    "kv path: [A-Za-z0-9._/-], no \"..\"": "путь kv: [A-Za-z0-9._/-], без ..",
+    "server \"{alias}\" is not in the index; add it: pb add {alias}": "сервер «{alias}» не найден в индексе; добавьте: pb add {alias}",
+    "jump cycle at \"{alias}\"": "цикл в jump для «{alias}»",
+    "port \"{port}\" is not a number": "порт «{port}» не число",
+    "{binary} not found (pb needs macOS with /usr/bin/security)":
+        "не найден {binary} (pb работает на macOS с /usr/bin/security)",
+    "\"{alias}\": no ip in the Keychain (pb set {alias} ip)": "«{alias}»: в Keychain нет ip (pb set {alias} ip)",
+    "{path}: not a private key (no PRIVATE KEY block)": "{path}: это не приватный ключ (нет блока PRIVATE KEY)",
+    "{path}: the key has a passphrase or is damaged; a passphrase-less key is required":
+        "{path}: ключ с passphrase или повреждён; нужен ключ без passphrase",
+    "\"{alias}\": auth=key, but there is no ssh_key in the Keychain": "«{alias}»: auth=key, но в Keychain нет ssh_key",
+    "\"{alias}\": auth=key but there is no ssh_key in the Keychain — Host {host} without a key":
+        "«{alias}»: auth=key, но в Keychain нет ssh_key — Host {host} без ключа",
+    "\"{alias}\" already exists; change: pb set {alias} <field>, replace: pb rm {alias}":
+        "«{alias}» уже есть; изменить: pb set {alias} <field>, заменить: pb rm {alias}",
+    "jump \"{jump}\" is not in the index — add it first": "jump «{jump}» нет в индексе — добавьте его раньше",
+    "an address is required: --ip or interactive input": "нужен адрес: --ip или интерактивный ввод",
+    "neither a key nor a password is given (--key <file> or --password-stdin)":
+        "не задан ни ключ, ни пароль (--key <файл> или --password-stdin)",
+    "added \"{alias}\": auth={auth}, Keychain fields: {n}; the IP is not printed":
+        "добавлен «{alias}»: auth={auth}, полей в Keychain: {n}; IP не печатается",
+    "Server IP or hostname": "IP или hostname сервера",
+    "SSH user": "SSH user",
+    "SSH port": "SSH port",
+    "Access method: key (file path) / password": "Способ доступа: key (путь к файлу) / password",
+    "SSH password: ": "SSH password: ",
+    "Path to the private key": "Путь к приватному ключу",
+    "Save hosting account credentials (panel)? y/N": "Сохранить креды аккаунта хостера (панель)? y/N",
+    "Panel URL": "URL панели",
+    "Panel login": "Логин панели",
+    "Panel password: ": "Пароль панели: ",
+    "YAML import needs the system ruby; save the file as JSON": "YAML-импорт требует системный ruby; сохраните файл как JSON",
+    "YAML not parsed: {error}": "YAML не разобран: {error}",
+    "JSON not parsed: {error}": "JSON не разобран: {error}",
+    "format: [{\"alias\": ..., \"ip\": ..., \"ssh_key_path\"|\"ssh_key\"|\"ssh_pass\": ...}] or {\"servers\": [...]}":
+        "формат: [{\"alias\": ..., \"ip\": ..., \"ssh_key_path\"|\"ssh_key\"|\"ssh_pass\": ...}] или {\"servers\": [...]}",
+    "imported: {aliases}": "импортировано: {aliases}",
+    "skipped: {items}": "пропущено: {items}",
+    "(no ip)": "(нет ip)",
+    "(already exists)": "(уже есть)",
+    "(no ssh_key/ssh_pass)": "(нет ssh_key/ssh_pass)",
+    "delete the import file yourself: rm {path}": "удалите файл импорта вручную: rm {path}",
+    "auth = key | password": "auth = key | password",
+    "auth=key but there is no ssh_key in the Keychain": "auth=key, но ssh_key нет в Keychain",
+    "ssh_port must be a number": "ssh_port — число",
+    "jump \"{jump}\" is not in the index": "jump «{jump}» нет в индексе",
+    "{alias}: {field} updated (index)": "{alias}: {field} обновлён (индекс)",
+    "ssh_key: not a private key (no PRIVATE KEY block)": "ssh_key: это не приватный ключ (нет блока PRIVATE KEY)",
+    "{alias}/{field}: saved (Keychain)": "{alias}/{field}: сохранено (Keychain)",
+    "{field} is index metadata, not a secret; to clear it: pb set {alias} {field} ''":
+        "{field} — метаданные индекса, а не секрет; для сброса: pb set {alias} {field} ''",
+    "ip cannot be removed; replace it: pb set <alias> ip": "ip нельзя убрать; замените: pb set <alias> ip",
+    "{alias}/{field}: not set": "{alias}/{field}: не было",
+    "the only access method cannot be removed": "нельзя убрать единственный способ доступа",
+    "{alias}/{field}: removed": "{alias}/{field}: удалено",
+    "(empty) add one: pb add <alias>": "(пусто) добавьте: pb add <alias>",
+    "Remove \"{alias}\" (index + {n} Keychain fields)? y/N": "Удалить «{alias}» (индекс + {n} полей из Keychain)? y/N",
+    "\"{alias}\" removed": "«{alias}» удалён",
+    "\"{new}\" already exists; first: pb rm {new}": "«{new}» уже есть; сначала pb rm {new}",
+    "\"{old}\" → \"{new}\": {n} fields moved; jump references updated":
+        "«{old}» → «{new}»: полей перенесено {n}; jump-ссылки обновлены",
+    "scp: the remote side is written as <alias>:path": "scp: удалённая сторона пишется как <alias>:path",
+    "\"{alias}\": no ssh_pass in the Keychain — push-key is not needed": "«{alias}»: нет ssh_pass в Keychain — push-key не нужен",
+    "\"{alias}\" already uses keys": "«{alias}» уже на ключах",
+    "could not install the key; the server stays on password auth": "не удалось положить ключ; сервер остаётся на пароле",
+    "\"{alias}\": key installed, auth=key": "«{alias}»: ключ установлен, auth=key",
+    "\"{alias}\": no current ssh_pass in the Keychain — first: pb set {alias} ssh_pass":
+        "«{alias}»: нет текущего ssh_pass в Keychain — сначала pb set {alias} ssh_pass",
+    "rotate-pass changes the root password; for another user change it manually":
+        "rotate-pass меняет пароль root; для другого пользователя смените вручную",
+    "--length must be 20 to 128": "--length от 20 до 128",
+    "the server did not confirm the password change; the current password is unchanged":
+        "сервер не подтвердил смену пароля; текущий пароль не изменялся",
+    "login with the new password failed; Keychain rolled back, the new password is in {path}":
+        "вход с новым паролем не удался; Keychain откачён, новый пароль — в файле {path}",
+    "\"{alias}\": root password changed; file {path} (0600, never printed); Keychain updated":
+        "«{alias}»: пароль root изменён; файл {path} (0600, не печатается); Keychain обновлён",
+    "{ref}: not in the Keychain": "{ref}: нет в Keychain",
+    "{ref}: neither a server nor a kv path": "{ref}: нет ни сервера, ни kv",
+    "pb connect: jump tunnel did not come up": "pb connect: jump-туннель не поднялся",
+    "pb connect: jump tunnel did not come up (timeout)": "pb connect: jump-туннель не поднялся (таймаут)",
+    "{path} updated; keys materialized: {n}; Include {state}": "{path} обновлён; ключей материализовано: {n}; Include {state}",
+    "keys removed: {n} (pb ssh-config brings them back)": "удалено ключей: {n} (pb ssh-config вернёт их)",
+    "pb kv {action} <path>": "pb kv {action} <path>",
+    "(empty)": "(пусто)",
+    "kv {path}: saved": "kv {path}: сохранено",
+    "kv {path}: not found": "kv {path}: нет",
+    "kv {path}: removed": "kv {path}: удалено",
+    "{alias}/{field}: not found": "{alias}/{field}: нет",
+    "{alias}/{field}: ": "{alias}/{field}: ",
+    "{alias}/{field}: present ({n} characters)": "{alias}/{field}: есть ({n} симв.)",
+    "present": "есть",
+    "characters": "симв.",
+    "MISSING from the Keychain": "НЕТ в Keychain",
+    "macOS platform": "платформа macOS",
+    "ssh in PATH": "ssh в PATH",
+    "index file: {path}": "файл индекса: {path}",
+    "aliases are unique": "алиасы уникальны",
+    "{alias}: alias is valid": "{alias}: алиас корректен",
+    "{alias}/{field}: in the Keychain": "{alias}/{field}: в Keychain",
+    "{alias}: jump → {jump} exists": "{alias}: jump → {jump} существует",
+    "{alias}: auth={auth}": "{alias}: auth={auth}",
+    "{alias}: auth=key while ssh_key is present": "{alias}: auth=key при наличии ssh_key",
+    "Include in {path}": "Include в {path}",
+    "{path} exists": "{path} существует",
+    "problems: {n}": "проблем: {n}",
+    "Access to servers by alias; secrets stay in the Keychain.": "Доступ к серверам по алиасу; секреты в Keychain.",
+    "Also: pb run [-s] <alias|alias/field|kv/path>... -- <command>   ·   pb kv get|set|rm <path>  |  pb kv ls [prefix]":
+        "Дополнительно: pb run [-s] <alias|alias/field|kv/path>... -- <команда>   ·   pb kv get|set|rm <path>  |  pb kv ls [prefix]",
+    "check the environment, the ssh Include and the generated ssh config; create the index":
+        "проверка окружения, Include, генерация ssh-конфига",
+    "check the environment, the ssh Include and the generated ssh config; create the index":
+        "проверка окружения, Include и ssh-конфига; создаёт индекс",
+    "add a server (IP and key/password go to the Keychain)": "добавить сервер (IP и ключ/пароль → Keychain)",
+    "IP or hostname (asked for if omitted)": "IP или hostname (иначе спросит)",
+    "path to a private key without a passphrase": "путь к приватному ключу без passphrase",
+    "read the SSH password from stdin": "пароль SSH из stdin",
+    "hosting panel URL (not secret, goes to the index)": "адрес панели хостера (несекретно, попадает в индекс)",
+    "hosting provider site (not secret)": "сайт хостера (несекретно)",
+    "tariff name (not secret)": "название тарифа (несекретно)",
+    "hosting account login → Keychain": "логин аккаунта хостера → Keychain",
+    "hosting account password → Keychain": "пароль аккаунта хостера → Keychain",
+    "hosting provider (not secret)": "хостер (несекретно)",
+    "region, e.g. eu-west (not secret)": "регион, напр. eu-west (несекретно)",
+    "role, e.g. cascade-exit (not secret)": "роль, напр. cascade-exit (несекретно)",
+    "tags": "теги",
+    "SSH user (root by default)": "SSH user (по умолчанию root)",
+    "SSH port (22 by default)": "SSH port (по умолчанию 22)",
+    "alias of the jump host: connect only through it": "алиас jump-хоста: соединение только через него",
+    "bulk import from JSON/YAML": "массовый импорт JSON/YAML",
+    "list without IPs and secrets": "список без IP и секретов",
+    "remove a server": "удалить сервер",
+    "rename an alias (secrets move without printing, jump references follow)":
+        "переименовать алиас (секреты переносятся без печати, jump-ссылки обновляются)",
+    "ssh through a temporary config (the IP never reaches argv)": "ssh через временный конфиг (IP не в argv)",
+    "pb scp <args>: the remote side is <alias>:path (the IP never reaches argv)":
+        "pb scp <args>: удалённая сторона <alias>:path (IP не в argv)",
+    "pb rsync <args>: the remote side is <alias>:path (the IP never reaches argv)":
+        "pb rsync <args>: удалённая сторона <alias>:path (IP не в argv)",
+    "password server → key server": "парольный сервер → ключевой",
+    "new random root password: 0600 file + server + Keychain; never printed":
+        "новый случайный пароль root: файл 0600 + сервер + Keychain; не печатается",
+    "regenerate ~/.ssh/config.d/pb.conf": "перегенерировать ~/.ssh/config.d/pb.conf",
+    "keys prune — remove materialized keys": "keys prune — убрать материализованные ключи",
+    "fields of a server; --reveal prints the values": "поля сервера; --reveal печатает значения",
+    "check the environment and index ↔ Keychain": "проверка окружения и индекс ↔ Keychain",
+    "snippet for AGENTS.md/CLAUDE.md": "сниппет для AGENTS.md/CLAUDE.md",
+    "set a field: metadata in the index, secrets in the Keychain": "задать поле: метаданные — в индекс, секреты — в Keychain",
+    "remove a secret field": "убрать секретное поле",
+    "show non-secret settings ($PB_HOME/config.json)": "несекретные настройки ($PB_HOME/config.json)",
+    "set: inventory <file> | lang en|ru": "set: inventory <файл> | lang en|ru",
+}
+_LANG = None
+_CONFIG = None
+
+
+def config() -> dict:
+    """Non-secret settings from $PB_HOME/config.json: `inventory` (path) and `lang`. A missing or broken file is empty."""
+    global _CONFIG
+    if _CONFIG is None:
+        try:
+            data = json.loads(config_path().read_text())
+            _CONFIG = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            _CONFIG = {}
+    return _CONFIG
+
+
+def config_path() -> Path:
+    return pb_home() / "config.json"
+
+
+def lang() -> str:
+    global _LANG
+    if _LANG is None:
+        _LANG = (os.environ.get("PB_LANG") or config().get("lang") or "en").lower()
+    return _LANG
+
+
+def t(msg: str, **kw) -> str:
+    """English is the source; Russian comes from PB_LANG=ru (or `lang` in config.json)."""
+    text = _RU.get(msg, msg) if lang() == "ru" else msg
+    return text.format(**kw) if kw else text
+
+
+def inventory_path() -> Path:
+    env = os.environ.get("PB_INVENTORY")
+    if env:
+        return Path(env).expanduser()
+    configured = config().get("inventory")
+    return Path(configured).expanduser() if configured else pb_home() / "servers.json"
+
+
+def ssh_dir() -> Path:
+    return Path.home() / ".ssh"
+
+
+def generated_conf() -> Path:
+    return ssh_dir() / "config.d" / "pb.conf"
+
+
+def keys_dir() -> Path:
+    return pb_home() / "keys"
+
+
+def known_hosts() -> Path:
+    return pb_home() / "known_hosts"
+
+
+def self_path() -> str:
+    return os.path.realpath(__file__)
+
+
+def tool(name: str) -> str:
+    return os.environ.get(f"PB_{name.upper()}") or shutil.which(name) or name
+
+
+def private_write(path: Path, content: str, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w") as f:
+        f.write(content)
+    os.chmod(path, mode)
+
+
+def ensure_known_hosts() -> None:
+    kh = known_hosts()
+    if not kh.exists():
+        private_write(kh, "")
+
+
+# ---------- index ----------
+
+def load_index() -> dict:
+    p = inventory_path()
+    if not p.exists():
+        return {"version": 1, "servers": []}
+    try:
+        data = json.loads(p.read_text())
+        data.setdefault("servers", [])
+        return data
+    except (OSError, ValueError, AttributeError) as e:
+        die(t("index {path}: {error}", path=p, error=e))
+
+
+def save_index(data: dict) -> None:
+    p = inventory_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(p.parent), prefix=".servers.", suffix=".json")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, p)
+
+
+def save_all(index: dict) -> None:
+    index["servers"].sort(key=lambda s: s["alias"])
+    save_index(index)
+    write_generated_conf(index)
+
+
+def check_alias(alias: str) -> str:
+    if not ALIAS_RE.match(alias or ""):
+        die(t('alias "{alias}": only [a-z0-9-], must start with a letter or digit, up to 63 characters', alias=alias))
+    return alias
+
+
+def check_field(field: str) -> str:
+    if not FIELD_RE.match(field or ""):
+        die(t('field "{field}": only [a-z0-9_]', field=field))
+    return field
+
+
+def check_kv_path(path: str) -> str:
+    if not KV_PATH_RE.match(path or "") or ".." in path.split("/"):
+        die(t('kv path: [A-Za-z0-9._/-], no ".."'))
+    return path
+
+
+def find_server(index: dict, alias: str) -> dict | None:
+    for s in index["servers"]:
+        if s["alias"] == alias:
+            return s
+    return None
+
+
+def require_server(index: dict, alias: str) -> dict:
+    s = find_server(index, alias)
+    if s is None:
+        die(t('server "{alias}" is not in the index; add it: pb add {alias}', alias=alias))
+    return s
+
+
+def chain_for(index: dict, alias: str) -> list[dict]:
+    """Jump chain from the outermost host to the target: [jump..., target]."""
+    chain: list[dict] = []
+    seen: set[str] = set()
+    cur = alias
+    while cur:
+        if cur in seen:
+            die(t('jump cycle at "{alias}"', alias=alias))
+        seen.add(cur)
+        s = require_server(index, cur)
+        chain.insert(0, s)
+        cur = s.get("jump") or None
+    return chain
+
+
+def new_entry(alias: str, *, provider: str = "", region: str = "", role: str = "", tags: list[str] | None = None,
+              user: str = "root", port: int = 22, jump: str | None = None,
+              panel_url: str = "", website: str = "", tariff: str = "") -> dict:
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        die(t('port "{port}" is not a number', port=port))
+    entry = {"alias": check_alias(alias), "provider": provider, "region": region, "role": role,
+             "tags": list(tags or []), "ssh_user": user or "root", "ssh_port": port, "auth": "key",
+             "jump": check_alias(jump) if jump else None, "panel_url": panel_url, "website": website,
+             "tariff": tariff, "fields": []}
+    return entry
+
+
+def add_fields(server: dict, fields: list[str]) -> None:
+    for f in fields:
+        if f not in server["fields"]:
+            server["fields"].append(f)
+
+
+# ---------- Keychain ----------
+
+class KeychainError(Exception):
+    pass
+
+
+class Keychain:
+    """Values are stored base64-encoded: `security -w` prints data that is not printable (line breaks in keys) as a
+    hex string, while base64 always stays printable."""
+
+    def __init__(self) -> None:
+        self.bin = os.environ.get("PB_SECURITY_BIN") or "/usr/bin/security"
+
+    @staticmethod
+    def _pack(value: str) -> str:
+        return base64.b64encode(value.encode("utf-8")).decode("ascii")
+
+    @staticmethod
+    def _unpack(stored: str) -> str:
+        try:
+            return base64.b64decode(stored.encode("ascii"), validate=True).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            return stored  # not written by pb — return as is
+
+    def _run(self, args: list[str]) -> subprocess.CompletedProcess:
+        try:
+            return subprocess.run([self.bin, *args], capture_output=True, text=True)
+        except FileNotFoundError:
+            die(t("{binary} not found (pb needs macOS with /usr/bin/security)", binary=self.bin))
+
+    def get(self, account: str) -> str | None:
+        r = self._run(["find-generic-password", "-s", SERVICE, "-a", account, "-w"])
+        if r.returncode == 0:
+            return self._unpack(r.stdout[:-1] if r.stdout.endswith("\n") else r.stdout)
+        if "could not be found" in r.stderr:
+            return None
+        raise KeychainError(r.stderr.strip())
+
+    def set(self, account: str, value: str) -> None:
+        r = self._run(["add-generic-password", "-U", "-s", SERVICE, "-a", account, "-w", self._pack(value)])
+        if r.returncode != 0:
+            raise KeychainError(r.stderr.strip())
+
+    def delete(self, account: str) -> bool:
+        return self._run(["delete-generic-password", "-s", SERVICE, "-a", account]).returncode == 0
+
+    def accounts(self) -> list[str]:
+        """Accounts of our service (best effort: parsing `dump-keychain`)."""
+        r = self._run(["dump-keychain"])
+        if r.returncode != 0:
+            raise KeychainError(r.stderr.strip())
+        found: list[str] = []
+        service = None
+        svc_re = re.compile(r'^\s*(?:0x00000007 <blob>|"svce"<blob>)="(.*)"\s*$')
+        acc_re = re.compile(r'^\s*(?:0x00000008 <blob>|"acct"<blob>)="(.*)"\s*$')
+        for line in r.stdout.splitlines():
+            m = svc_re.match(line)
+            if m:
+                service = m.group(1).replace('\\"', '"').replace("\\\\", "\\")
+                continue
+            m = acc_re.match(line)
+            if m and service == SERVICE:
+                found.append(m.group(1).replace('\\"', '"').replace("\\\\", "\\"))
+        return found
+
+
+KC = Keychain()
+
+
+def get_secret(alias: str, field: str) -> str | None:
+    return KC.get(f"{alias}/{field}")
+
+
+def set_secret(alias: str, field: str, value: str, server: dict) -> None:
+    KC.set(f"{alias}/{field}", value)
+    add_fields(server, [field])
+
+
+# ---------- server ----------
+
+class Server:
+    def __init__(self, index: dict, alias: str) -> None:
+        self.index = index
+        self.meta = require_server(index, alias)
+        self.alias = alias
+
+    @property
+    def ip(self) -> str:
+        ip = get_secret(self.alias, "ip")
+        if not ip:
+            die(t('"{alias}": no ip in the Keychain (pb set {alias} ip)', alias=self.alias))
+        return ip
+
+    @property
+    def port(self) -> int:
+        return int(self.meta.get("ssh_port") or 22)
+
+    @property
+    def user(self) -> str:
+        return self.meta.get("ssh_user") or "root"
+
+    @property
+    def auth(self) -> str:
+        return self.meta.get("auth") or "key"
+
+    @property
+    def jump(self) -> str | None:
+        return self.meta.get("jump") or None
+
+    def secret(self, field: str) -> str | None:
+        return get_secret(self.alias, field)
+
+
+def read_key_material(path: str) -> str:
+    p = Path(path).expanduser()
+    try:
+        text = p.read_text()
+    except OSError as e:
+        die(str(e))
+    if "PRIVATE KEY" not in text:
+        die(t("{path}: not a private key (no PRIVATE KEY block)", path=p))
+    r = subprocess.run([tool("ssh-keygen"), "-y", "-P", "", "-f", str(p)], capture_output=True, text=True)
+    if r.returncode != 0:
+        die(t("{path}: the key has a passphrase or is damaged; a passphrase-less key is required", path=p))
+    return text.rstrip("\n") + "\n"
+
+
+def hidden(prompt: str) -> str:
+    try:
+        return getpass.getpass(prompt)
+    except (EOFError, KeyboardInterrupt):
+        err()
+        die(t("interrupted"), 130)
+
+
+def ask(prompt: str, default: str = "") -> str:
+    try:
+        v = input(f"{prompt}{f' [{default}]' if default else ''}: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        err()
+        die(t("interrupted"), 130)
+    return v or default
+
+
+# ---------- ssh configs ----------
+
+def askpass_env(alias: str) -> dict:
+    # ssh runs $SSH_ASKPASS without a subcommand: argv = [program, prompt] — see bin/pb-askpass
+    return {"SSH_ASKPASS": os.path.join(os.path.dirname(self_path()), "pb-askpass"),
+            "SSH_ASKPASS_REQUIRE": "force",
+            "DISPLAY": os.environ.get("DISPLAY") or "pb:0", "PB_ASKPASS_ALIAS": alias}
+
+
+def host_block(alias: str, hostname: str, port: int, user: str, extra: list[str]) -> list[str]:
+    lines = [f"Host {alias}", f"    HostName {hostname}", f"    Port {port}", f"    User {user}",
+             "    IdentitiesOnly yes", "    HashKnownHosts yes",
+             f"    UserKnownHostsFile {shlex.quote(str(known_hosts()))}",
+             "    StrictHostKeyChecking accept-new", "    ConnectTimeout 15",
+             "    ServerAliveInterval 30", "    ServerAliveCountMax 3"]
+    lines.extend(f"    {x}" for x in extra)
+    return lines
+
+
+def build_temp_config(servers: list[dict], *, extra_by_alias: dict[str, list[str]] | None = None,
+                      proxyjump: bool = True) -> tuple[str, str, bool, dict[str, str]]:
+    """Temporary config for `ssh -F`. Returns (directory, path, askpass needed, {alias: ip})."""
+    extra_by_alias = extra_by_alias or {}
+    tmp = tempfile.mkdtemp(prefix="pb-")
+    lines: list[str] = []
+    need_askpass = False
+    ips: dict[str, str] = {}
+    try:
+        for s in servers:
+            srv = Server({"servers": servers}, s["alias"])
+            ips[srv.alias] = srv.ip
+            extra: list[str] = []
+            if srv.auth == "key":
+                key = srv.secret("ssh_key")
+                if not key:
+                    die(t('"{alias}": auth=key, but there is no ssh_key in the Keychain', alias=srv.alias))
+                keyfile = os.path.join(tmp, f"{srv.alias}.key")
+                private_write(Path(keyfile), key)
+                extra.append(f"IdentityFile {shlex.quote(keyfile)}")
+            else:
+                need_askpass = True
+            if proxyjump and srv.jump:
+                extra.append(f"ProxyJump {srv.jump}")
+            extra.extend(extra_by_alias.get(srv.alias, []))
+            lines.extend(host_block(srv.alias, srv.ip, srv.port, srv.user, extra))
+            lines.append("")
+    except SystemExit:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    cfg = os.path.join(tmp, "config")
+    private_write(Path(cfg), "\n".join(lines))
+    ensure_known_hosts()
+    return tmp, cfg, need_askpass, ips
+
+
+def scrub_stderr(pipe, ips: dict[str, str]) -> None:
+    """Forward the child's stderr, replacing each IP with its <alias>."""
+    mapping = sorted(ips.items(), key=lambda kv: -len(kv[1]))
+    with pipe:
+        for raw in iter(pipe.readline, b""):
+            line = raw.decode("utf-8", "replace")
+            for alias, ip in mapping:
+                line = line.replace(ip, f"<{alias}>")
+            err(line.rstrip("\n"))
+
+
+def run_filtered(argv: list[str], ips: dict[str, str], env: dict[str, str], input_text: str | None = None) -> int:
+    proc = subprocess.Popen(argv, env=env, stderr=subprocess.PIPE,
+                            stdin=subprocess.PIPE if input_text is not None else None)
+    reader = threading.Thread(target=scrub_stderr, args=(proc.stderr, ips), daemon=True)
+    reader.start()
+    if input_text is not None:
+        try:
+            proc.stdin.write(input_text.encode("utf-8"))
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+    try:
+        rc = proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        rc = 130
+    reader.join(timeout=2)
+    return rc
+
+
+def with_temp_config(servers: list[dict], argv_builder, *, extra_by_alias=None, proxyjump=True,
+                     input_text: str | None = None) -> int:
+    tmp, cfg, need_askpass, ips = build_temp_config(servers, extra_by_alias=extra_by_alias, proxyjump=proxyjump)
+    env = os.environ.copy()
+    if need_askpass:
+        env.update(askpass_env(servers[-1]["alias"]))
+    try:
+        return run_filtered(argv_builder(cfg), ips, env, input_text)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def render_generated_conf(index: dict) -> tuple[str, int]:
+    lines = ["# Generated by pb (sing-box-cascade). Do not edit: there are no IPs here by design.", ""]
+    materialized = 0
+    for s in index["servers"]:
+        srv = Server(index, s["alias"])
+        host = f"pb-{srv.alias}"
+        proxy = f"{shlex.quote(self_path())} connect {srv.alias}"
+        if srv.jump:
+            proxy += f" --via {srv.jump}"
+        extra = [f"ProxyCommand {proxy}"]
+        if srv.auth == "key":
+            key = srv.secret("ssh_key")
+            if key:
+                keyfile = keys_dir() / srv.alias
+                private_write(keyfile, key)
+                materialized += 1
+                extra.append(f"IdentityFile {shlex.quote(str(keyfile))}")
+            else:
+                warn(t('"{alias}": auth=key but there is no ssh_key in the Keychain — Host {host} without a key',
+                       alias=srv.alias, host=host))
+        lines.extend(host_block(host, host, srv.port, srv.user, extra))
+        lines.append("")
+    return "\n".join(lines), materialized
+
+
+def write_generated_conf(index: dict) -> int:
+    text, n = render_generated_conf(index)
+    private_write(generated_conf(), text, 0o644)
+    return n
+
+
+def ensure_include() -> bool:
+    """Put the Include line first in ~/.ssh/config unless it is there. True — the file was changed."""
+    user_cfg = ssh_dir() / "config"
+    ssh_dir().mkdir(parents=True, exist_ok=True)
+    text = user_cfg.read_text() if user_cfg.exists() else ""
+    if re.search(r"^\s*Include\s+\S*config\.d/pb\.conf\s*$", text, re.M):
+        return False
+    private_write(user_cfg, f"Include {ssh_dir() / 'config.d' / 'pb.conf'}\n" + (f"\n{text}" if text else ""))
+    return True
+
+
+# ---------- commands ----------
+
+def cmd_init(_: argparse.Namespace) -> int:
+    if sys.platform != "darwin" and not os.environ.get("PB_SECURITY_BIN"):
+        warn(t("this is not macOS: pb expects /usr/bin/security (Keychain)"))
+    changed = ensure_include()
+    ensure_known_hosts()
+    index = inventory_path()
+    created = not index.exists()
+    if created:
+        save_index({"version": 1, "servers": []})
+    n = write_generated_conf(load_index())
+    out(t("Include: {path} — {state}", path=ssh_dir() / "config",
+          state=t("added") if changed else t("already present")))
+    out(t("Config: {path} (keys materialized: {n})", path=generated_conf(), n=n))
+    out(t("Index: {path}{note}", path=index, note=t(" (created)") if created else ""))
+    out(t("Next: pb add <alias>  ·  pb ls  ·  pb doctor"))
+    return 0
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    cfg = dict(config())
+    if args.action == "set":
+        if not args.key or not args.value:
+            die(t("usage: pb config [set inventory <file> | set lang en|ru]"))
+        if args.key == "inventory":
+            cfg["inventory"] = str(Path(args.value).expanduser())
+        elif args.key == "lang":
+            if args.value not in ("en", "ru"):
+                die(t("lang = en | ru"))
+            cfg["lang"] = args.value
+        else:
+            die(t("usage: pb config [set inventory <file> | set lang en|ru]"))
+        private_write(config_path(), json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+        out(t("{key} saved to {path}", key=args.key, path=config_path()))
+        return 0
+    for key in CONFIG_FIELDS:
+        out(t("{key}: {value}", key=key, value=cfg.get(key) or "-"))
+    out(t("index: {path}", path=inventory_path()))
+    return 0
+
+
+def cmd_add(args: argparse.Namespace) -> int:
+    index = load_index()
+    alias = check_alias(args.alias)
+    if find_server(index, alias):
+        die(t('"{alias}" already exists; change: pb set {alias} <field>, replace: pb rm {alias}', alias=alias))
+    if args.jump:
+        check_alias(args.jump)
+        if not find_server(index, args.jump):
+            die(t('jump "{jump}" is not in the index — add it first', jump=args.jump))
+    tty = sys.stdin.isatty()
+    ip = args.ip or (ask(t("Server IP or hostname")) if tty else "")
+    if not ip or any(c.isspace() for c in ip):
+        die(t("an address is required: --ip or interactive input"))
+    user = args.user or (ask(t("SSH user"), "root") if tty else "root")
+    port = args.port or (ask(t("SSH port"), "22") if tty else 22)
+    srv = new_entry(alias, provider=args.provider or "", region=args.region or "", role=args.role or "",
+                    tags=args.tags, user=user, port=port, jump=args.jump,
+                    panel_url=args.panel_url or "", website=args.website or "", tariff=args.tariff or "")
+    secrets: dict[str, str] = {"ip": ip}
+    if args.key:
+        secrets["ssh_key"] = read_key_material(args.key)
+        srv["auth"] = "key"
+    elif args.password_stdin:
+        secrets["ssh_pass"] = sys.stdin.read().rstrip("\n")
+        srv["auth"] = "password"
+    elif tty:
+        if ask(t("Access method: key (file path) / password"), "key") == "password":
+            secrets["ssh_pass"] = hidden(t("SSH password: "))
+            srv["auth"] = "password"
+        else:
+            secrets["ssh_key"] = read_key_material(ask(t("Path to the private key"), "~/.ssh/id_ed25519"))
+            srv["auth"] = "key"
+    if not secrets.get("ssh_key") and not secrets.get("ssh_pass"):
+        die(t("neither a key nor a password is given (--key <file> or --password-stdin)"))
+    if args.panel_user:
+        secrets.update(panel_user=args.panel_user, panel_pass=args.panel_pass or "")
+    elif tty and ask(t("Save hosting account credentials (panel)? y/N"), "n") == "y":
+        srv["panel_url"] = srv["panel_url"] or ask(t("Panel URL"))
+        secrets.update(panel_user=ask(t("Panel login")), panel_pass=hidden(t("Panel password: ")))
+    for field, value in secrets.items():
+        if value:
+            set_secret(alias, field, value, srv)
+    index["servers"].append(srv)
+    save_all(index)
+    out(t('added "{alias}": auth={auth}, Keychain fields: {n}; the IP is not printed',
+          alias=alias, auth=srv["auth"], n=len(srv["fields"])))
+    return 0
+
+
+def yaml_to_json(text: str) -> str:
+    ruby = shutil.which("ruby")
+    if not ruby:
+        die(t("YAML import needs the system ruby; save the file as JSON"))
+    r = subprocess.run([ruby, "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(STDIN.read))"],
+                       input=text, capture_output=True, text=True)
+    if r.returncode != 0:
+        die(t("YAML not parsed: {error}", error=r.stderr.strip()))
+    return r.stdout
+
+
+def cmd_import(args: argparse.Namespace) -> int:
+    path = Path(args.file).expanduser()
+    try:
+        raw = path.read_text()
+    except OSError as e:
+        die(str(e))
+    if path.suffix.lower() in (".yml", ".yaml"):
+        raw = yaml_to_json(raw)
+    try:
+        data = json.loads(raw)
+    except ValueError as e:
+        die(t("JSON not parsed: {error}", error=e))
+    items = data.get("servers") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        die(t('format: [{"alias": ..., "ip": ..., "ssh_key_path"|"ssh_key"|"ssh_pass": ...}] or {"servers": [...]}'))
+    index = load_index()
+    added: list[str] = []
+    skipped: list[str] = []
+    for item in items:
+        alias = check_alias(str(item.get("alias") or ""))
+        ip = str(item.get("ip") or "").strip()
+        if not ip:
+            skipped.append(f"{alias} {t('(no ip)')}")
+            continue
+        if find_server(index, alias):
+            skipped.append(f"{alias} {t('(already exists)')}")
+            continue
+        srv = new_entry(alias, provider=str(item.get("provider") or ""), region=str(item.get("region") or ""),
+                        role=str(item.get("role") or ""), tags=item.get("tags") or [],
+                        user=item.get("ssh_user") or "root", port=item.get("ssh_port") or 22,
+                        jump=item.get("jump") or None,
+                        panel_url=str(item.get("panel_url") or ""), website=str(item.get("website") or ""),
+                        tariff=str(item.get("tariff") or ""))
+        secrets = {"ip": ip}
+        for f in SECRET_FIELDS:
+            if item.get(f):
+                secrets[f] = str(item[f])
+        if item.get("ssh_key_path"):
+            secrets["ssh_key"] = read_key_material(str(item["ssh_key_path"]))
+        if "ssh_key" in secrets:
+            srv["auth"] = "key"
+        elif "ssh_pass" in secrets:
+            srv["auth"] = "password"
+        else:
+            skipped.append(f"{alias} {t('(no ssh_key/ssh_pass)')}")
+            continue
+        if not args.dry_run:
+            for field, value in secrets.items():
+                set_secret(alias, field, value, srv)
+            index["servers"].append(srv)
+        added.append(alias)
+    if not args.dry_run:
+        save_all(index)
+    out(t("imported: {aliases}", aliases=", ".join(added) or "—"))
+    if skipped:
+        warn(t("skipped: {items}", items="; ".join(skipped)))
+    warn(t("delete the import file yourself: rm {path}", path=path))
+    return 0
+
+
+def cmd_set(args: argparse.Namespace) -> int:
+    index = load_index()
+    alias, field = args.alias, check_field(args.field)
+    srv = require_server(index, alias)
+    if field in META_FIELDS:
+        if field == "jump":
+            srv["jump"] = check_alias(args.value) if args.value else None
+            if srv["jump"] and find_server(index, srv["jump"]) is None:
+                die(t('jump "{jump}" is not in the index', jump=srv["jump"]))
+            chain_for(index, alias)  # cycle check
+        elif field == "tags":
+            srv["tags"] = [x.strip() for x in (args.value or "").split(",") if x.strip()]
+        elif field == "auth":
+            if args.value not in ("key", "password"):
+                die(t("auth = key | password"))
+            if args.value == "key" and not get_secret(alias, "ssh_key"):
+                die(t("auth=key but there is no ssh_key in the Keychain"))
+            srv["auth"] = args.value
+        elif field == "ssh_port":
+            try:
+                srv["ssh_port"] = int(args.value or "")
+            except ValueError:
+                die(t("ssh_port must be a number"))
+        elif field in ("provider", "region", "role", "ssh_user", "panel_url", "website", "tariff"):
+            srv[field] = args.value or ""
+        save_all(index)
+        out(t("{alias}: {field} updated (index)", alias=alias, field=field))
+        return 0
+    value = args.value if args.value is not None else (
+        sys.stdin.read().rstrip("\n") if not sys.stdin.isatty() else hidden(t("{alias}/{field}: ", alias=alias, field=field)))
+    if not value:
+        die(t("empty value"))
+    if field == "ssh_key":
+        if "PRIVATE KEY" not in value:
+            die(t("ssh_key: not a private key (no PRIVATE KEY block)"))
+        srv["auth"] = "key"
+    set_secret(alias, field, value, srv)
+    save_all(index)
+    out(t("{alias}/{field}: saved (Keychain)", alias=alias, field=field))
+    return 0
+
+
+def cmd_unset(args: argparse.Namespace) -> int:
+    index = load_index()
+    srv = require_server(index, args.alias)
+    field = check_field(args.field)
+    if field in META_FIELDS:
+        die(t("{field} is index metadata, not a secret; to clear it: pb set {alias} {field} ''",
+              field=field, alias=args.alias))
+    if field == "ip":
+        die(t("ip cannot be removed; replace it: pb set <alias> ip"))
+    if field not in srv["fields"]:
+        die(t("{alias}/{field}: not set", alias=args.alias, field=field))
+    KC.delete(f"{args.alias}/{field}")
+    srv["fields"].remove(field)
+    if field in ("ssh_key", "ssh_pass"):
+        left = [f for f in ("ssh_key", "ssh_pass") if f in srv["fields"]]
+        if not left:
+            die(t("the only access method cannot be removed"))
+        srv["auth"] = "key" if "ssh_key" in left else "password"
+    save_all(index)
+    out(t("{alias}/{field}: removed", alias=args.alias, field=field))
+    return 0
+
+
+def cmd_ls(args: argparse.Namespace) -> int:
+    index = load_index()
+    if args.json:
+        out(json.dumps(index, indent=2, ensure_ascii=False))
+        return 0
+    head = ["ALIAS", "PROVIDER", "REGION", "ROLE", "TAGS", "AUTH", "JUMP", "PANEL"]
+    rows = [[s["alias"], s.get("provider") or "-", s.get("region") or "-", s.get("role") or "-",
+             ",".join(s.get("tags") or []) or "-", s.get("auth") or "-", s.get("jump") or "-",
+             re.sub(r"^https?://", "", s.get("panel_url") or "").rstrip("/") or "-"] for s in index["servers"]]
+    if not rows:
+        out(t("(empty) add one: pb add <alias>"))
+        return 0
+    widths = [max(len(r[i]) for r in [head] + rows) for i in range(len(head))]
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    for r in [head] + sorted(rows):
+        out(fmt.format(*r))
+    return 0
+
+
+def cmd_rm(args: argparse.Namespace) -> int:
+    index = load_index()
+    srv = require_server(index, args.alias)
+    if not args.yes and ask(t('Remove "{alias}" (index + {n} Keychain fields)? y/N', alias=args.alias,
+                              n=len(srv["fields"])), "n") != "y":
+        out(t("cancelled"))
+        return 0
+    for field in list(srv["fields"]):
+        KC.delete(f"{args.alias}/{field}")
+    index["servers"].remove(srv)
+    save_all(index)
+    for path in (keys_dir() / args.alias, pb_home() / "passwords" / f"{args.alias}.txt"):
+        path.unlink(missing_ok=True)
+    out(t('"{alias}" removed', alias=args.alias))
+    return 0
+
+
+def cmd_mv(args: argparse.Namespace) -> int:
+    """Rename an alias: Keychain fields move without printing, jump references of other servers and the password file
+    follow the entry (the server changed its role, or the alias was taken over by another server)."""
+    index = load_index()
+    old, new = check_alias(args.old), check_alias(args.new)
+    srv = require_server(index, old)
+    if old == new:
+        return 0
+    if find_server(index, new):
+        die(t('"{new}" already exists; first: pb rm {new}', new=new))
+    for field in list(srv["fields"]):
+        value = get_secret(old, field)
+        if value is not None:
+            KC.set(f"{new}/{field}", value)
+        KC.delete(f"{old}/{field}")
+    srv["alias"] = new
+    for other in index["servers"]:
+        if other.get("jump") == old:
+            other["jump"] = new
+    chain_for(index, new)  # cycle check
+    for path in (pb_home() / "passwords" / f"{old}.txt", keys_dir() / old):
+        if path.exists():
+            path.rename(path.with_name(new + path.suffix))
+    save_all(index)
+    out(t('"{old}" → "{new}": {n} fields moved; jump references updated', old=old, new=new, n=len(srv["fields"])))
+    return 0
+
+
+def aliases_in(index: dict, tokens: list[str]) -> list[str]:
+    joined = " ".join(tokens)
+    return [s["alias"] for s in index["servers"] if f"{s['alias']}:" in joined]
+
+
+def merge_chains(index: dict, aliases: list[str]) -> list[dict]:
+    chain: list[dict] = []
+    for a in aliases:
+        for s in chain_for(index, a):
+            if all(x["alias"] != s["alias"] for x in chain):
+                chain.append(s)
+    return chain
+
+
+def cmd_ssh(args: argparse.Namespace) -> int:
+    index = load_index()
+    chain = chain_for(index, args.alias)
+    return with_temp_config(chain, lambda cfg: [tool("ssh"), "-F", cfg, args.alias, *args.ssh_args])
+
+
+def cmd_scp(argv: list[str]) -> int:
+    index = load_index()
+    aliases = aliases_in(index, argv)
+    if not aliases:
+        die(t("scp: the remote side is written as <alias>:path"))
+    return with_temp_config(merge_chains(index, aliases), lambda cfg: [tool("scp"), "-F", cfg, *argv])
+
+
+def cmd_rsync(argv: list[str]) -> int:
+    index = load_index()
+    aliases = aliases_in(index, argv)
+    if not aliases:
+        return subprocess.call([tool("rsync"), *argv])
+    ssh = tool("ssh")
+    return with_temp_config(merge_chains(index, aliases),
+                            lambda cfg: [tool("rsync"), "-e", f"{shlex.quote(ssh)} -F {shlex.quote(cfg)}", *argv])
+
+
+def cmd_push_key(args: argparse.Namespace) -> int:
+    index = load_index()
+    srv = Server(index, args.alias)
+    if not srv.secret("ssh_pass"):
+        die(t('"{alias}": no ssh_pass in the Keychain — push-key is not needed', alias=args.alias))
+    if srv.auth == "key" and srv.secret("ssh_key"):
+        out(t('"{alias}" already uses keys', alias=args.alias))
+        return 0
+    tmp = tempfile.mkdtemp(prefix="pb-key-")
+    key = os.path.join(tmp, "key")
+    try:
+        subprocess.run([tool("ssh-keygen"), "-t", "ed25519", "-N", "", "-C", f"pb-{args.alias}", "-q", "-f", key],
+                       check=True)
+        key_text, pub = Path(key).read_text(), Path(key + ".pub").read_text().strip()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    remote = ("umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; "
+              f"grep -qxF '{pub}' ~/.ssh/authorized_keys || echo '{pub}' >> ~/.ssh/authorized_keys")
+    rc = with_temp_config(chain_for(index, args.alias), lambda cfg: [tool("ssh"), "-F", cfg, args.alias, remote])
+    if rc != 0:
+        die(t("could not install the key; the server stays on password auth"), rc)
+    set_secret(args.alias, "ssh_key", key_text, srv.meta)
+    srv.meta["auth"] = "key"
+    save_all(index)
+    out(t('"{alias}": key installed, auth=key', alias=args.alias))
+    return 0
+
+
+def cmd_rotate_pass(args: argparse.Namespace) -> int:
+    """Change the root password without showing it: generate, write to a 0600 file, send to the server over stdin
+    (chpasswd), update the Keychain, verify the login with the new password."""
+    index = load_index()
+    srv = Server(index, args.alias)
+    old = srv.secret("ssh_pass")
+    if not old:
+        die(t('"{alias}": no current ssh_pass in the Keychain — first: pb set {alias} ssh_pass', alias=args.alias))
+    if srv.user != "root":
+        die(t("rotate-pass changes the root password; for another user change it manually"))
+    if not 20 <= args.length <= 128:
+        die(t("--length must be 20 to 128"))
+    alphabet = string.ascii_letters + string.digits
+    new = "".join(secrets.choice(alphabet) for _ in range(args.length))
+    path = pb_home() / "passwords" / f"{args.alias}.txt"
+    private_write(path, new + "\n", 0o600)
+    os.chmod(path.parent, 0o700)
+    remote = 'read -r p; [ -n "$p" ] && printf "%s:%s\\n" root "$p" | chpasswd && echo ROTATED'
+    chain = chain_for(index, args.alias)
+    rc = with_temp_config(chain, lambda cfg: [tool("ssh"), "-F", cfg, args.alias, remote], input_text=new + "\n")
+    if rc != 0:
+        die(t("the server did not confirm the password change; the current password is unchanged"), rc)
+    KC.set(f"{args.alias}/ssh_pass", new)
+    add_fields(srv.meta, ["ssh_pass"])
+    rc = with_temp_config(chain, lambda cfg: [tool("ssh"), "-F", cfg, args.alias, "true"])
+    if rc != 0:
+        KC.set(f"{args.alias}/ssh_pass", old)
+        die(t("login with the new password failed; Keychain rolled back, the new password is in {path}", path=path), rc)
+    srv.meta["auth"] = "password"
+    save_index(index)
+    write_generated_conf(index)
+    out(t('"{alias}": root password changed; file {path} (0600, never printed); Keychain updated',
+          alias=args.alias, path=path))
+    return 0
+
+
+def cmd_run(argv: list[str]) -> int:
+    """pb run [-s] REF... -- CMD...   (parsed by hand so that `--` is not eaten by argparse)."""
+    shell = False
+    while argv and argv[0] in ("-s", "--shell"):
+        shell = True
+        argv = argv[1:]
+    if "--" in argv:
+        split = argv.index("--")
+        refs, cmd = argv[:split], argv[split + 1:]
+    else:
+        refs, cmd = argv, []
+    if not refs or not cmd:
+        die(t("usage: pb run [-s] <alias|alias/field|kv/path>... -- <command>"))
+    index = load_index()
+    env = os.environ.copy()
+    for ref in refs:
+        alias, _, field = ref.partition("/")
+        if field and find_server(index, alias):
+            value = get_secret(alias, check_field(field))
+            if value is None:
+                die(t("{ref}: not in the Keychain", ref=ref))
+            env[f"PB_{alias.upper()}_{field.upper()}"] = value
+            env["PB_SECRET"] = value
+        elif find_server(index, ref):
+            for f in require_server(index, ref)["fields"]:
+                value = get_secret(ref, f)
+                if value is not None:
+                    env[f"PB_{ref.upper()}_{f.upper()}"] = value
+        else:
+            value = KC.get(f"{KV_PREFIX}{check_kv_path(ref)}")
+            if value is None:
+                die(t("{ref}: neither a server nor a kv path", ref=ref))
+            env["PB_SECRET"] = value
+            env[f"PB_KV_{ref.upper().replace('/', '_').replace('-', '_')}"] = value
+    try:
+        if shell:
+            return subprocess.call([tool("sh"), "-c", cmd[0]], env=env)
+        return subprocess.call(cmd, env=env)
+    except FileNotFoundError as e:
+        die(str(e), 127)
+
+
+def shuttle(addr: tuple[str, int]) -> int:
+    try:
+        s = socket.create_connection(addr, timeout=15)
+    except OSError as e:
+        err(f"pb connect: {e.strerror or e}")
+        return 255
+    s.settimeout(None)
+    s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    stdin_open = True
+    try:
+        while True:
+            r, _, _ = select.select(([0] if stdin_open else []) + [s], [], [])
+            if 0 in r:
+                data = os.read(0, 65536)
+                if not data:
+                    stdin_open = False
+                    try:
+                        s.shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                else:
+                    s.sendall(data)
+            if s in r:
+                data = s.recv(65536)
+                if not data:
+                    return 0
+                os.write(1, data)
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        s.close()
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+def cmd_connect(args: argparse.Namespace) -> int:
+    index = load_index()
+    target = Server(index, args.alias)
+    if not args.via:
+        return shuttle((target.ip, target.port))
+    via_chain = chain_for(index, args.via)
+    lport = free_port()
+    extra = {args.via: [f"LocalForward 127.0.0.1:{lport} [{target.ip}]:{target.port}" if ":" in target.ip
+                        else f"LocalForward 127.0.0.1:{lport} {target.ip}:{target.port}"]}
+    tmp, cfg, need_askpass, ips = build_temp_config(via_chain, extra_by_alias=extra)
+    ips[args.alias] = target.ip
+    env = os.environ.copy()
+    if need_askpass:
+        env.update(askpass_env(args.via))
+    proc = subprocess.Popen([tool("ssh"), "-F", cfg, "-N", "-o", "ExitOnForwardFailure=yes", args.via],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+    reader = threading.Thread(target=scrub_stderr, args=(proc.stderr, ips), daemon=True)
+    reader.start()
+    try:
+        for _ in range(200):
+            if proc.poll() is not None:
+                err(t("pb connect: jump tunnel did not come up"))
+                return 255
+            try:
+                socket.create_connection(("127.0.0.1", lport), timeout=0.2).close()
+                return shuttle(("127.0.0.1", lport))
+            except OSError:
+                time.sleep(0.1)
+        err(t("pb connect: jump tunnel did not come up (timeout)"))
+        return 255
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        reader.join(timeout=2)
+
+
+def cmd_ssh_config(_: argparse.Namespace) -> int:
+    index = load_index()
+    n = write_generated_conf(index)
+    changed = ensure_include()
+    ensure_known_hosts()
+    out(t("{path} updated; keys materialized: {n}; Include {state}", path=generated_conf(), n=n,
+          state=t("added") if changed else t("already present")))
+    return 0
+
+
+def cmd_keys(args: argparse.Namespace) -> int:
+    kd = keys_dir()
+    n = 0
+    for p in (kd.glob("*") if kd.exists() else []):
+        p.unlink()
+        n += 1
+    out(t("keys removed: {n} (pb ssh-config brings them back)", n=n))
+    return 0
+
+
+def cmd_kv(argv: list[str]) -> int:
+    if not argv or argv[0] not in ("get", "set", "rm", "dump", "ls"):
+        die(t("usage: pb kv get|set|rm <path>  |  pb kv dump [prefix]  |  pb kv ls [prefix]"))
+    action, rest = argv[0], argv[1:]
+    if action == "dump":
+        # bulk export {path: value} in one process — for Ansible (the output is never shown)
+        prefix = f"{KV_PREFIX}{check_kv_path(rest[0]) if rest else ''}"
+        data = {}
+        for account in sorted(KC.accounts()):
+            if account.startswith(prefix):
+                value = KC.get(account)
+                if value is not None:
+                    data[account[len(KV_PREFIX):]] = value
+        out(json.dumps(data, ensure_ascii=False))
+        return 0
+    if action == "ls":
+        prefix = f"{KV_PREFIX}{check_kv_path(rest[0]) if rest else ''}"
+        found = [a[len(KV_PREFIX):] for a in sorted(KC.accounts()) if a.startswith(prefix)]
+        out("\n".join(found) if found else t("(empty)"))
+        return 0
+    if len(rest) < 1:
+        die(t("pb kv {action} <path>", action=action))
+    account = f"{KV_PREFIX}{check_kv_path(rest[0])}"
+    if action == "set":
+        value = rest[1] if len(rest) > 1 else (
+            sys.stdin.read().rstrip("\n") if not sys.stdin.isatty() else hidden(f"kv {rest[0]}: "))
+        if not value:
+            die(t("empty value"))
+        KC.set(account, value)
+        out(t("kv {path}: saved", path=rest[0]))
+    elif action == "get":
+        value = KC.get(account)
+        if value is None:
+            die(t("kv {path}: not found", path=rest[0]))
+        out(value)
+    else:
+        if not KC.delete(account):
+            die(t("kv {path}: not found", path=rest[0]))
+        out(t("kv {path}: removed", path=rest[0]))
+    return 0
+
+
+def cmd_show(args: argparse.Namespace) -> int:
+    srv = Server(load_index(), args.alias)
+    if args.field:
+        value = srv.secret(check_field(args.field))
+        if value is None:
+            die(t("{alias}/{field}: not found", alias=args.alias, field=args.field))
+        out(value if args.reveal else t("{alias}/{field}: present ({n} characters)",
+                                        alias=args.alias, field=args.field, n=len(value)))
+        return 0
+    for field in srv.meta["fields"]:
+        value = srv.secret(field)
+        if args.reveal and value is not None:
+            out(f"{field}={value}")
+        else:
+            out(f"{field}: {t('present') if value is not None else t('MISSING from the Keychain')}"
+                + (f" ({len(value)} {t('characters')})" if value else ""))
+    return 0
+
+
+def cmd_doctor(_: argparse.Namespace) -> int:
+    problems = 0
+
+    def check(ok: bool, msg: str) -> None:
+        nonlocal problems
+        out(("OK   " if ok else "FAIL ") + msg)
+        problems += 0 if ok else 1
+
+    check(sys.platform == "darwin" or bool(os.environ.get("PB_SECURITY_BIN")), t("macOS platform"))
+    check(shutil.which(KC.bin) is not None, f"security: {KC.bin}")
+    check(shutil.which(tool("ssh")) is not None, t("ssh in PATH"))
+    try:
+        r = subprocess.run([tool("ssh"), "-V"], capture_output=True, text=True)
+        m = re.search(r"OpenSSH_(\d+)\.(\d+)", r.stdout + r.stderr)
+        check(bool(m) and (int(m.group(1)), int(m.group(2))) >= (8, 4), (r.stderr or r.stdout).strip() or "ssh -V")
+    except OSError as e:
+        check(False, f"ssh -V: {e}")
+    index = load_index()
+    check(inventory_path().exists(), t("index file: {path}", path=inventory_path()))
+    aliases = [s["alias"] for s in index["servers"]]
+    check(len(aliases) == len(set(aliases)), t("aliases are unique"))
+    for s in index["servers"]:
+        a = s["alias"]
+        check(bool(ALIAS_RE.match(a)), t("{alias}: alias is valid", alias=a))
+        for field in s.get("fields", []):
+            try:
+                check(get_secret(a, field) is not None, t("{alias}/{field}: in the Keychain", alias=a, field=field))
+            except KeychainError as e:
+                check(False, f"{a}/{field}: Keychain: {e}")
+        if s.get("jump"):
+            check(s["jump"] in aliases, t("{alias}: jump → {jump} exists", alias=a, jump=s["jump"]))
+        check(s.get("auth") in ("key", "password"), t("{alias}: auth={auth}", alias=a, auth=s.get("auth")))
+        check(s.get("auth") != "key" or "ssh_key" in s.get("fields", []),
+              t("{alias}: auth=key while ssh_key is present", alias=a))
+    user_cfg = ssh_dir() / "config"
+    check("config.d/pb.conf" in (user_cfg.read_text() if user_cfg.exists() else ""), t("Include in {path}", path=user_cfg))
+    check(generated_conf().exists(), t("{path} exists", path=generated_conf()))
+    out("OK" if problems == 0 else t("problems: {n}", n=problems))
+    return 1 if problems else 0
+
+
+AGENT_MD = """## Server access — only through `pb`
+- List: `pb ls`. Connect: `pb ssh <alias> [cmd]`, `pb scp`, `pb rsync`.
+- A secret in a command's environment: `pb run <alias>/<field> -- sh -c '…$PB_SECRET…'`.
+- Forbidden: `pb show --reveal`, `pb kv get` into logs or chat; printing IPs, passwords or keys.
+- No such alias in `pb ls` → ask the human to run `pb add`; never invent one.
+"""
+
+
+def cmd_agent_md(_: argparse.Namespace) -> int:
+    out(AGENT_MD)
+    return 0
+
+
+def cmd_askpass(args: argparse.Namespace) -> int:
+    index = load_index()
+    candidates: list[dict] = []
+    m = ASKPASS_PROMPT_RE.search(args.prompt or "")
+    if m:
+        user, host = m.groups()
+        for s in index["servers"]:
+            # the host in the prompt is either the IP (pb ssh mode) or the name pb-<alias> (`ssh pb-<alias>`, Ansible)
+            if (s.get("ssh_user") or "root") == user and host in (get_secret(s["alias"], "ip"), f"pb-{s['alias']}"):
+                candidates.append(s)
+    if not candidates and os.environ.get("PB_ASKPASS_ALIAS"):
+        candidates = [s for s in [find_server(index, os.environ["PB_ASKPASS_ALIAS"])] if s]
+    for s in candidates:
+        pw = get_secret(s["alias"], "ssh_pass")
+        if pw:
+            sys.stdout.write(pw)
+            return 0
+    return 1
+
+
+# ---------- CLI ----------
+
+def meta_opts(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--provider", help=t("hosting provider (not secret)"))
+    p.add_argument("--region", help=t("region, e.g. eu-west (not secret)"))
+    p.add_argument("--role", help=t("role, e.g. cascade-exit (not secret)"))
+    p.add_argument("--tags", nargs="*", help=t("tags"))
+    p.add_argument("--user", help=t("SSH user (root by default)"))
+    p.add_argument("--port", help=t("SSH port (22 by default)"))
+    p.add_argument("--jump", help=t("alias of the jump host: connect only through it"))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="pb", description=t("Access to servers by alias; secrets stay in the Keychain."),
+        epilog=t("Also: pb run [-s] <alias|alias/field|kv/path>... -- <command>   ·   pb kv get|set|rm <path>  |  pb kv ls [prefix]"),
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action="version", version="pb " + __version__)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init", help=t("check the environment, the ssh Include and the generated ssh config; create the index")).set_defaults(func=cmd_init)
+
+    cf = sub.add_parser("config", help=t("show non-secret settings ($PB_HOME/config.json)"))
+    cf.add_argument("action", nargs="?", choices=["set"], help=t("set: inventory <file> | lang en|ru"))
+    cf.add_argument("key", nargs="?"), cf.add_argument("value", nargs="?")
+    cf.set_defaults(func=cmd_config)
+
+    a = sub.add_parser("add", help=t("add a server (IP and key/password go to the Keychain)"))
+    a.add_argument("alias")
+    a.add_argument("--ip", help=t("IP or hostname (asked for if omitted)"))
+    a.add_argument("--key", help=t("path to a private key without a passphrase"))
+    a.add_argument("--password-stdin", action="store_true", help=t("read the SSH password from stdin"))
+    a.add_argument("--panel-url", help=t("hosting panel URL (not secret, goes to the index)"))
+    a.add_argument("--website", help=t("hosting provider site (not secret)"))
+    a.add_argument("--tariff", help=t("tariff name (not secret)"))
+    a.add_argument("--panel-user", help=t("hosting account login → Keychain"))
+    a.add_argument("--panel-pass", help=t("hosting account password → Keychain"))
+    meta_opts(a)
+    a.set_defaults(func=cmd_add)
+
+    i = sub.add_parser("import", help=t("bulk import from JSON/YAML"))
+    i.add_argument("-f", "--file", required=True)
+    i.add_argument("--dry-run", action="store_true")
+    i.set_defaults(func=cmd_import)
+
+    s = sub.add_parser("set", help=t("set a field: metadata in the index, secrets in the Keychain"))
+    s.add_argument("alias"), s.add_argument("field")
+    s.add_argument("value", nargs="?")
+    s.set_defaults(func=cmd_set)
+    s = sub.add_parser("unset", help=t("remove a secret field"))
+    s.add_argument("alias"), s.add_argument("field")
+    s.set_defaults(func=cmd_unset)
+
+    ls = sub.add_parser("ls", help=t("list without IPs and secrets"))
+    ls.add_argument("--json", action="store_true")
+    ls.set_defaults(func=cmd_ls)
+
+    rm = sub.add_parser("rm", help=t("remove a server"))
+    rm.add_argument("alias"), rm.add_argument("-y", "--yes", action="store_true")
+    rm.set_defaults(func=cmd_rm)
+
+    mv = sub.add_parser("mv", help=t("rename an alias (secrets move without printing, jump references follow)"))
+    mv.add_argument("old"), mv.add_argument("new")
+    mv.set_defaults(func=cmd_mv)
+
+    ssh = sub.add_parser("ssh", help=t("ssh through a temporary config (the IP never reaches argv)"))
+    ssh.add_argument("alias"), ssh.add_argument("ssh_args", nargs=argparse.REMAINDER)
+    ssh.set_defaults(func=cmd_ssh)
+
+    sub.add_parser("scp", help=t("pb scp <args>: the remote side is <alias>:path (the IP never reaches argv)"))
+    sub.add_parser("rsync", help=t("pb rsync <args>: the remote side is <alias>:path (the IP never reaches argv)"))
+
+    pk = sub.add_parser("push-key", help=t("password server → key server"))
+    pk.add_argument("alias"), pk.set_defaults(func=cmd_push_key)
+
+    rp = sub.add_parser("rotate-pass", help=t("new random root password: 0600 file + server + Keychain; never printed"))
+    rp.add_argument("alias")
+    rp.add_argument("--length", type=int, default=32)
+    rp.set_defaults(func=cmd_rotate_pass)
+
+    c = sub.add_parser("connect", help=argparse.SUPPRESS)
+    c.add_argument("--via")
+    c.add_argument("alias")
+    c.set_defaults(func=cmd_connect)
+
+    sc = sub.add_parser("ssh-config", help=t("regenerate ~/.ssh/config.d/pb.conf"))
+    sc.set_defaults(func=cmd_ssh_config)
+
+    k = sub.add_parser("keys", help=t("keys prune — remove materialized keys"))
+    k.add_argument("action", choices=["prune"])
+    k.set_defaults(func=cmd_keys)
+
+    sh = sub.add_parser("show", help=t("fields of a server; --reveal prints the values"))
+    sh.add_argument("alias"), sh.add_argument("--field")
+    sh.add_argument("--reveal", action="store_true")
+    sh.set_defaults(func=cmd_show)
+
+    sub.add_parser("doctor", help=t("check the environment and index ↔ Keychain")).set_defaults(func=cmd_doctor)
+    sub.add_parser("agent-md", help=t("snippet for AGENTS.md/CLAUDE.md")).set_defaults(func=cmd_agent_md)
+
+    ap = sub.add_parser("askpass", help=argparse.SUPPRESS)
+    ap.add_argument("prompt", nargs="?")
+    ap.set_defaults(func=cmd_askpass)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        if argv[:1] == ["run"]:
+            return cmd_run(argv[1:])
+        if argv[:1] == ["kv"]:
+            return cmd_kv(argv[1:])
+        if argv and argv[0] in ("scp", "rsync") and not (len(argv) > 1 and argv[1] in ("-h", "--help")):
+            return {"scp": cmd_scp, "rsync": cmd_rsync}[argv[0]](argv[1:])
+        args = build_parser().parse_args(argv)
+        rc = args.func(args)
+        return rc if isinstance(rc, int) else 0
+    except KeychainError as e:
+        die(f"Keychain: {e}")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

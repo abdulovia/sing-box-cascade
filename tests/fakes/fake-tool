@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Fake ssh/scp/rsync for the pb tests.
+
+Writes one JSON line per call to FAKE_SSH_LOG: argv, the content of the `-F` config, file modes, the askpass environment.
+Controlled through the environment:
+  FAKE_SSH_RC            exit status
+  FAKE_SSH_PRINT_HOST=1  print "ssh: connect to host <HostName> port <N>: …" to stderr
+  FAKE_SSH_DUMP_ENV=1    print the PB_* environment (stdout)
+`ssh -N` (a jump tunnel): brings up the LocalForward from the config and lives until SIGTERM.
+"""
+import hashlib
+import json
+import os
+import re
+import signal
+import socket
+import sys
+import threading
+
+args = sys.argv[1:]
+stdin_data = "" if "-N" in args else sys.stdin.read()
+stdin_hash = hashlib.sha256(stdin_data.encode()).hexdigest()
+log = os.environ.get("FAKE_SSH_LOG")
+cfg = args[args.index("-F") + 1] if "-F" in args else None
+content = open(cfg).read() if cfg else ""
+record = {"tool": os.path.basename(sys.argv[0]), "argv": args, "config": content,
+          "stdin_len": len(stdin_data), "stdin_sha256": stdin_hash,
+          "env": {k: v for k, v in os.environ.items() if k.startswith(("SSH_ASKPASS", "PB_ASKPASS", "DISPLAY"))}}
+if cfg:
+    record["cfg_mode"] = oct(os.stat(cfg).st_mode & 0o777)
+    d = os.path.dirname(cfg)
+    keys = {f: open(os.path.join(d, f)).read() for f in os.listdir(d) if f.endswith(".key")}
+    record["key_modes"] = {f: oct(os.stat(os.path.join(d, f)).st_mode & 0o777) for f in keys}
+    record["key_ok"] = all("PRIVATE KEY" in v and v.endswith("-----\n") for v in keys.values())
+if log:
+    with open(log, "a") as f:
+        f.write(json.dumps(record) + "\n")
+
+if os.environ.get("FAKE_SSH_DUMP_ENV"):
+    for k, v in sorted(os.environ.items()):
+        if k.startswith("PB_"):
+            print(f"{k}={v}")
+
+if "-N" in args:  # LocalForward emulation
+    m = re.search(r"LocalForward 127\.0\.0\.1:(\d+) (\S+):(\d+)", content)
+    lport, target, tport = int(m.group(1)), m.group(2).strip("[]"), int(m.group(3))
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", lport))
+    listener.listen(16)
+
+    def pipe(a, b):
+        try:
+            while True:
+                data = a.recv(65536)
+                if not data:
+                    break
+                b.sendall(data)
+        except OSError:
+            pass
+        finally:
+            try:
+                b.shutdown(socket.SHUT_WR)  # EOF travels forward only; the reply goes back on the other thread
+            except OSError:
+                pass
+
+    def serve():
+        while True:
+            client, _ = listener.accept()
+            upstream = socket.create_connection((target, tport))
+            for pair in ((client, upstream), (upstream, client)):
+                pair[0].settimeout(10)
+            threading.Thread(target=pipe, args=(client, upstream), daemon=True).start()
+            threading.Thread(target=pipe, args=(upstream, client), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    stop = threading.Event()
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    stop.wait()
+if os.environ.get("FAKE_SSH_PRINT_HOST"):
+    m = re.search(r"HostName (\S+)", content)
+    print(f"ssh: connect to host {m.group(1)} port 22: Operation timed out", file=sys.stderr)
+    print(f"Warning: Permanently added '{m.group(1)}' (ED25519) to the list of known hosts.", file=sys.stderr)
+print("fake-tool-ok")
+sys.exit(int(os.environ.get("FAKE_SSH_RC", "0")))

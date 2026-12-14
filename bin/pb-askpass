@@ -1,0 +1,4 @@
+#!/bin/sh
+# Entry point for SSH_ASKPASS: ssh runs the program as `$SSH_ASKPASS "<prompt>"` without a subcommand —
+# hence a separate file and not `pb askpass`.
+exec "$(dirname "$0")/pb" askpass "$@"
