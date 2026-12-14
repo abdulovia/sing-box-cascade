@@ -49,7 +49,7 @@ jobs:
       PB_SECURITY_BIN: ${{ github.workspace }}/tests/fakes/security
       FAKE_KC_FILE: /tmp/pb-fake-keychain.json
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

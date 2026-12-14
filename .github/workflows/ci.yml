@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0          # the secret scanners go through the whole history
       - uses: actions/setup-python@v5
@@ -71,7 +71,7 @@ jobs:
       matrix:
         python: ["3.12", "3.14"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -86,7 +86,7 @@ jobs:
     steps:
       - name: Tools (the tests call git and ssh-keygen; the image has no make, the last step is what `make test` runs)
         run: apt-get update -qq && apt-get install -y -qq git openssh-client
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Unit tests
         run: python3 -m unittest discover -s tests
 
@@ -98,7 +98,7 @@ jobs:
     # macOS runner out of that push (a Linux-only iteration). Pull requests and manual runs are not affected.
     if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[macos-skip]')
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
