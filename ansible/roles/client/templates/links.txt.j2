@@ -1,0 +1,17 @@
+{#- device != client_device (a phone): on the entry the account has flow = xtls-rprx-vision, and the link must carry it.
+    The client_device (Mac): on the entry the flow is empty (mux), the link needs no flow — with it sing-box answers "flow mismatch".
+    mux is not put into a share link: without mux leg A falls under the TLS connection counter (docs/architecture.md). -#}
+# Share links of the cascade for the device "{{ device }}". Import from the clipboard: AmneziaVPN (vless://), Hiddify, sing-box GUI, Streisand.
+# The file contains the addresses of the entries — do not paste it into chats or repositories.
+{% if device == client_device %}
+# For "{{ device }}" the main setup is sing-box with mux ({{ client_device }}.json, make client); the links below have
+# no mux and no flow — a reserve for apps with link import: without mux the ISP counts TLS connections (docs/architecture.md).
+{% endif %}
+{% for e in cascade_entries %}
+# Entry {{ loop.index }} ({{ e }}): VLESS + Reality{% if device != client_device %} (Vision){% endif %} — the main leg A
+vless://{{ cascade_kv['devices/' ~ device ~ '/uuid'] }}@{{ cascade_entry_ip[e] }}:{{ cascade_kv['entries/' ~ e ~ '/port_reality'] }}?type=tcp&encryption=none{% if device != client_device %}&flow=xtls-rprx-vision{% endif %}&security=reality&sni={{ entry_reality_host | urlencode }}&fp={{ entry_utls_fingerprint }}&pbk={{ cascade_kv['entries/' ~ e ~ '/reality_public_key'] | urlencode }}&sid={{ cascade_kv['entries/' ~ e ~ '/reality_short_id'] | urlencode }}&spx=%2F#pb-{{ e }}-reality
+{% endfor %}
+{% for e in cascade_entries %}
+# Entry {{ loop.index }} ({{ e }}): Hysteria2 (UDP, obfs salamander) — the reserve leg A; the entry password is shared by the devices
+hysteria2://{{ cascade_kv['entries/' ~ e ~ '/hy2_password'] | urlencode }}@{{ cascade_entry_ip[e] }}:{{ cascade_kv['entries/' ~ e ~ '/hy2_port'] }}/?sni={{ entry_hy2_sni | urlencode }}&alpn=h3&insecure=1&obfs=salamander&obfs-password={{ cascade_kv['entries/' ~ e ~ '/hy2_obfs_password'] | urlencode }}#pb-{{ e }}-hy2
+{% endfor %}

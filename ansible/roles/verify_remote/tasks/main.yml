@@ -1,0 +1,97 @@
+---
+# Checks on the entries: RTT/route to the exit (IP addresses and hops are not printed) and the failover of leg B
+# (on the primary entry).
+
+- name: "V5 — RTT and route entry → exit (IP addresses masked)"
+  ansible.builtin.shell: >
+    ping -c 5 -q "$EXIT_IP" | tail -2;
+    mtr -rwc 5 "$EXIT_IP" 2>/dev/null | tail -n +3 | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<hop>/g'
+    | awk '{print $1, $2, $4, "%loss", $6, "avg"}'
+  environment:
+    EXIT_IP: "{{ exit_ip }}"
+  register: v_path
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: "V5 — result"
+  ansible.builtin.debug:
+    msg: "{{ pb_alias }}: {{ v_path.stdout_lines }}"
+
+- name: "V5c — leg B reachable from this entry (TCP to the ports of the exit)"
+  ansible.builtin.shell: >
+    for p in "$SS_PORT" "$R_PORT"; do
+      if timeout 5 bash -c "exec 3<>/dev/tcp/$EXIT_IP/$p" 2>/dev/null; then echo "tcp/$p open"; else echo "tcp/$p FAIL"; fi
+    done
+  environment:
+    EXIT_IP: "{{ exit_ip }}"
+    SS_PORT: "{{ cascade_kv['exit/ss_port'] }}"
+    R_PORT: "{{ cascade_kv['exit/reality_port'] }}"
+  register: v_legb
+  changed_when: false
+  no_log: true
+
+- name: "V5c — result"
+  ansible.builtin.assert:
+    that: v_legb.stdout_lines | select('search', 'FAIL') | list | length == 0
+    fail_msg: "{{ pb_alias }}: leg B is unreachable — {{ v_legb.stdout_lines | map('regex_replace', '[0-9]+', 'N') | list }}"
+    success_msg: "{{ pb_alias }}: leg B reachable ({{ v_legb.stdout_lines | length }} ports)"
+
+- name: "V7 — failover: block the SS leg, the cascade must live through Reality"
+  when: verify_failover | default(false) | bool and inventory_hostname == 'pb-' ~ cascade_entries[0]
+  tags: verify-failover
+  block:
+    - name: Temporarily deny the SS leg to the exit
+      community.general.ufw:
+        rule: deny
+        direction: out
+        proto: tcp
+        to_ip: "{{ exit_ip }}"
+        port: "{{ cascade_kv['exit/ss_port'] }}"
+        comment: pb-verify-temp
+      no_log: true
+
+    # The ufw module reports changed also when ufw answers "Skipping inserting existing rule" and inserts nothing
+    # (ufw 0.36.2): without this check V7 would pass while blocking nothing.
+    - name: The blocking rule of the SS leg is really in place
+      ansible.builtin.command: ufw status
+      register: v7_rules
+      changed_when: false
+      no_log: true
+
+    - name: The blocking rule is found
+      ansible.builtin.assert:
+        that: "'pb-verify-temp' in v7_rules.stdout and 'DENY' in v7_rules.stdout"
+        fail_msg: "ufw did not insert the deny out — the check blocks nothing"
+        success_msg: "V7: the deny out is in place"
+
+    - name: The cascade answers through Reality (checked from the Mac through the local proxy)
+      ansible.builtin.command: >
+        curl -s -o /dev/null -w '%{http_code}' --max-time 20
+        --socks5-hostname {{ client_mixed_addr }}:{{ client_mixed_port }} https://www.gstatic.com/generate_204
+      delegate_to: localhost
+      connection: local
+      become: false
+      register: v_failover
+      until: v_failover.stdout == "204"
+      retries: 8
+      delay: 10
+      changed_when: false
+
+    - name: "V7 — result"
+      ansible.builtin.debug:
+        msg: "V7 OK: the cascade survived the block of the SS leg (urltest → Reality)"
+
+  always:
+    - name: Remove the temporary block
+      community.general.ufw:
+        rule: deny
+        direction: out
+        proto: tcp
+        to_ip: "{{ exit_ip }}"
+        port: "{{ cascade_kv['exit/ss_port'] }}"
+        comment: pb-verify-temp
+        delete: true
+      when: verify_failover | default(false) | bool and inventory_hostname == 'pb-' ~ cascade_entries[0]
+      tags: verify-failover
+      no_log: true

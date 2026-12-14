@@ -1,0 +1,27 @@
+[Unit]
+Description=sing-box (sing-box-cascade)
+Documentation=https://sing-box.sagernet.org
+After=network-online.target nss-lookup.target
+Wants=network-online.target
+
+[Service]
+User=sing-box
+Group=sing-box
+WorkingDirectory={{ singbox_state_dir }}
+ExecStart=/usr/local/bin/sing-box -D {{ singbox_state_dir }} run -c {{ singbox_dir }}/config.json
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ReadWritePaths={{ singbox_state_dir }}
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

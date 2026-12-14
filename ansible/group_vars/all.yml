@@ -1,0 +1,124 @@
+---
+# Non-secret parameters of the cascade. Secrets live only in pb kv (paths cascade/…, see the secret specs at the end).
+#
+# The topology (cascade_entries, cascade_exit, cascade_devices, client_device, cascade_expect_country) is not here:
+# it belongs to your own file — copy examples/cascade.yml to ./cascade.yml (git-ignored) or point CASCADE_VARS at
+# it. The play stops with a clear message when it is missing.
+
+# sing-box: version and sha256 of the release archives (re-check both when upgrading)
+singbox_version: 1.14.7
+singbox_sha256:
+  amd64: f75e976ec0159c7d4734708d66247303a3f5c923614aa37c5764bfd82e57b97a
+  arm64: 281d1ac13395622b14c79db146403fdae6d16b1eb7ac421dfbc29e55a6e0d54a
+singbox_dir: "{{ ('/tmp/pb-render/' ~ ('entry-' ~ pb_alias if 'entry' in group_names else 'exit')) if (singbox_dryrun | default(false) | bool) else '/etc/sing-box' }}"
+singbox_state_dir: /var/lib/sing-box
+
+# Reality: the camouflage site (TLS 1.3 + X25519 + HTTP/2, reachable from the server, hosted abroad, no redirect —
+# the requirements of the XTLS REALITY README). Different legs — different sites.
+entry_reality_host: www.microsoft.com
+exit_reality_host: www.apple.com
+# uTLS fingerprint of the leg A ClientHello. safari is "native" for macOS/iOS (Apple apps send the same
+# ClientHello); chrome is often cut in Russia (AmneziaVPN documentation, December 2026).
+entry_utls_fingerprint: safari
+# Address family for the servers' own connections (sing-box: the main family is the family of the first address
+# of the resolver answer, N.DialParallel). With IPv6 preferred, some paths lose data after the handshake: the same
+# address answers in 0.4 s over IPv4 and hangs over IPv6. A Reality server waits for the target's answer without a
+# timeout: a hung target = a hung client.
+cascade_dns_strategy: prefer_ipv4        # direct traffic of the servers (RU domains on the entry, everything on the exit)
+reality_handshake_strategy: ipv4_only    # the Reality camouflage target (entries and exit)
+
+# As few connections to an entry as possible: an ISP counts TLS connections to the endpoint and, past the budget,
+# "poisons" TCP to it for 5 minutes (net4people/bbs #546; see docs/censorship-notes.md). Therefore:
+#  * Mac client: Reality without Vision + sing-mux — up to client_mux.max_connections long-lived TLS connections
+#    per entry instead of one per stream (yamux: h2mux has a 30 s idle timeout, a pause costs a new handshake;
+#    padding hides the nested handshake of the first packets, TLS-in-TLS). Vision stays with phones —
+#    AmneziaVPN has no mux;
+#  * leg B (entry → exit): Reality and SS-2022 only with mux;
+#  * the agent (bin/cascade-agent) never probes Reality "just in case": health is judged by the client's errors,
+#    with one probe on the return after a pause (client_agent_cooldown).
+client_mux: {enabled: true, protocol: yamux, max_connections: 3, min_streams: 8, padding: true}
+entry_mux: {enabled: true, padding: true}     # accept mux on the VLESS+Reality inbound of the entries and of the exit
+leg_b_mux: {enabled: true, protocol: yamux, max_connections: 2, min_streams: 8, padding: true}
+
+# Hysteria2 (the reserve of leg A): self-signed + obfs salamander (not QUIC on the wire), a camouflage name for the client
+entry_hy2_sni: www.bing.com
+
+# WireGuard endpoint on the entries: the reserve for the Amnezia app (it has no Hysteria2).
+# Leg A inside the country only — WireGuard does not cross the border (docs/censorship-notes.md).
+entry_wg_net: 172.16.239      # /24; device addresses = cascade_devices in order, starting at entry_wg_host_base
+entry_wg_host_base: 10
+entry_wg_mtu: 1408
+
+# urltest — leg B on the entry only: it is the border leg, an SS failure is caught by a scheduled probe. The Mac
+# client has no urltest: every probe is a Reality handshake (see the budget above), and a sticky choice is not
+# released on timeouts. Leg A on the client is chosen by selectors, held by the agent from the client's errors.
+urltest_url: https://www.gstatic.com/generate_204
+urltest_interval: 1m
+urltest_idle_timeout: 5m
+# How much faster (ms) another outbound must be for urltest to drop the live choice
+urltest_tolerance: 200
+
+# Rule-sets of SagerNet (binary .srs)
+ruleset_base_geosite: https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set
+# On the entry RU domains go direct (phones have no split of their own) — the rule-set is a file, no network
+# dependency at start; refreshed by a timer.
+entry_ruleset_dir: "{{ ('/tmp/pb-render/' ~ ('entry-' ~ pb_alias) ~ '/rules') if (singbox_dryrun | default(false) | bool) else '/etc/sing-box/rules' }}"
+entry_ruleset_ru_url: "{{ ruleset_base_geosite }}/geosite-category-ru.srs"
+entry_ruleset_refresh: "daily"   # OnCalendar of the systemd timer
+
+# SSH to the exit — only from the IPs of the entries (true) or from everywhere (false, for a pilot only)
+exit_ssh_only_from_entry: true
+
+# SSH by password is an option, keys are the default. With true, `pb rotate-pass` generates the passwords and keeps
+# them in the Keychain and in 0600 files in ~/.config/pb/passwords/ (docs/threat-model.md).
+ssh_password_auth: false
+fail2ban_enabled: false   # brute-force protection on the entries; enable if you like
+
+# Mac client: client_device — the device from cascade_devices whose profile is rendered on this Mac (your cascade.yml).
+client_mixed_port: 2080
+client_mixed_addr: 127.0.0.1
+client_dir: "{{ lookup('env', 'HOME') }}/.config/pb/clients"
+client_brew_etc: /opt/homebrew/etc/sing-box   # Intel Macs: /usr/local/etc/sing-box
+client_clash_api: 127.0.0.1:9091
+# The client log is deliberately not written to a file (stdout of the brew job goes to /dev/null): sing-box error
+# lines carry the addresses and ports of the cascade servers, and the exit IP must not lie on the Mac. The agent
+# reads the errors from the Clash API; to look at them with addresses masked: `make agent-errors`.
+# The agent on the Mac (a launchd daemon): Reality priority and automatic return on leg A, soak log. Passive:
+# client_agent_error_strikes client errors about a Reality outbound within client_agent_error_window → the
+# outbound is "down" for client_agent_cooldown (the provider's block lasts 5 minutes), then one probe.
+# The agent makes no scheduled Reality handshakes at all.
+client_agent_label: dev.patchbay.cascade-agent
+client_agent_error_strikes: 2         # client errors about one Reality outbound within the window
+client_agent_error_window: 20        # s
+client_agent_cooldown: 360           # s: the Reality outbound is not used, then one probe
+client_agent_tick: 5                 # s: agent cycle (return after a pause, restoring the choice, soak)
+client_agent_soak_period: 300        # s: one line of passive statistics into soak.tsv
+client_agent_test_timeout_ms: 5000
+client_agent_manual_ttl: 600         # s: `make agent-select` holds until an event or this time
+# Directory of the agent's launchd job (in a dry run — inside the render directory)
+agent_launch_dir: "{{ (lookup('env', 'HOME') ~ '/Library/LaunchAgents') if not (singbox_dryrun | default(false) | bool) else (client_dir ~ '/launchd') }}"
+
+# Cascade secrets: the type of the generator + the path prefix in pb kv (cascade/<prefix>).
+# {dev} — a device from cascade_devices, {ent} — an entry alias.
+cascade_secret_specs:            # leg B (exit)
+  - {type: ss_password, prefix: exit/ss_password}
+  - {type: port, prefix: exit/ss_port}
+  - {type: uuid, prefix: exit/uuid}
+  - {type: reality, prefix: exit/reality}
+  - {type: short_id, prefix: exit/reality_short_id}
+  - {type: port, prefix: exit/reality_port}
+cascade_device_secret_specs:     # leg A, client accounts
+  - {type: uuid, prefix: "devices/{dev}/uuid"}
+  - {type: wg, prefix: "devices/{dev}/wg"}
+cascade_entry_secret_specs:      # leg A, the server side of every entry
+  - {type: reality, prefix: "entries/{ent}/reality"}
+  - {type: short_id, prefix: "entries/{ent}/reality_short_id"}
+  - {type: port, prefix: "entries/{ent}/port_reality"}
+  - {type: password, prefix: "entries/{ent}/hy2_password"}
+  - {type: password, prefix: "entries/{ent}/hy2_obfs_password"}
+  - {type: port, prefix: "entries/{ent}/hy2_port"}
+  - {type: selfsigned, prefix: "entries/{ent}/hy2", cn: "{{ entry_hy2_sni }}"}
+  - {type: wg, prefix: "entries/{ent}/wg"}
+  - {type: port, prefix: "entries/{ent}/wg_port"}
+
+# Phase 3 (optional, pb kv): egress through WARP / an ISP proxy for AI domains — exit/warp_*, exit/isp_*

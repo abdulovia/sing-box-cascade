@@ -1,0 +1,16 @@
+{
+  "api": "{{ client_clash_api }}",
+  "selector": "cascade",
+  "primary_group": "reality",
+  "primary_members": {{ cascade_entries | map('regex_replace', '$', '-reality') | list | to_json }},
+  "backup": "hy2",
+  "backup_members": {{ cascade_entries | map('regex_replace', '$', '-hy2') | list | to_json }},
+  "url": "{{ urltest_url }}",
+  "test_timeout_ms": {{ client_agent_test_timeout_ms | int }},
+  "error_strikes": {{ client_agent_error_strikes | int }},
+  "error_window": {{ client_agent_error_window | int }},
+  "cooldown": {{ client_agent_cooldown | int }},
+  "tick": {{ client_agent_tick | int }},
+  "soak_period": {{ client_agent_soak_period | int }},
+  "manual_ttl": {{ client_agent_manual_ttl | int }}
+}

@@ -1,0 +1,19 @@
+#!/bin/sh
+# sing-box-cascade: refresh the geosite-category-ru rule-set on the entry (a file — no network dependency when sing-box starts).
+# The download goes straight to GitHub (about 10 KB); on any error the previous file stays. The new file is written
+# over the old one in a single dd write: sing-box re-reads a local rule-set on the write event, and one write means
+# one reload. A shorter file is cut back to size afterwards — conv=notrunc alone would leave the stale tail.
+set -eu
+URL="{{ entry_ruleset_ru_url }}"
+DEST="{{ entry_ruleset_dir }}/geosite-category-ru.srs"
+TMP="$(mktemp "{{ entry_ruleset_dir }}/.rs.XXXXXX")"
+trap 'rm -f "$TMP"' EXIT
+curl -fsSL --max-time 60 -o "$TMP" "$URL" || exit 0
+# an .srs starts with the magic "SRS"; an empty or broken file is implausibly small
+if [ "$(head -c 3 "$TMP")" = "SRS" ] && [ "$(wc -c < "$TMP")" -gt 1000 ]; then
+    chown root:sing-box "$TMP" && chmod 0640 "$TMP"
+    old="$(wc -c < "$DEST" 2>/dev/null || echo 0)"
+    new="$(wc -c < "$TMP")"
+    dd if="$TMP" of="$DEST" bs=1M conv=notrunc status=none
+    [ "$old" -le "$new" ] || truncate -s "$new" "$DEST"
+fi

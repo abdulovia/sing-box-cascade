@@ -1,0 +1,14 @@
+# WireGuard → entry "{{ entry }}" of the cascade, device "{{ device }}".
+# Import: AmneziaVPN → "File with connection settings" (.conf). The reserve for the Amnezia app (it has no Hysteria2);
+# good only inside the country — leg A. Contains the address of the entry and a private key — do not paste it into chats.
+[Interface]
+PrivateKey = {{ cascade_kv['devices/' ~ device ~ '/wg_private_key'] }}
+Address = {{ entry_wg_net }}.{{ entry_wg_host_base + cascade_devices.index(device) }}/32
+DNS = 1.1.1.1
+MTU = 1400
+
+[Peer]
+PublicKey = {{ cascade_kv['entries/' ~ entry ~ '/wg_public_key'] }}
+AllowedIPs = 0.0.0.0/0
+Endpoint = {{ cascade_entry_ip[entry] }}:{{ cascade_kv['entries/' ~ entry ~ '/wg_port'] }}
+PersistentKeepalive = 25

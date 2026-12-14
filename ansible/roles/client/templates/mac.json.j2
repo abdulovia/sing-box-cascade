@@ -1,0 +1,83 @@
+{#- CLIENT (Mac): a mixed proxy, no TUN. Leg A on every entry: Reality (primary) and Hysteria2 (reserve).
+    Reality — without Vision, with sing-mux: up to client_mux.max_connections long-lived TLS connections per entry.
+    An ISP counts TLS connections to the endpoint and, past the budget, "poisons" TCP to it for 5 minutes
+    (net4people/bbs #546; docs/censorship-notes.md): one connection per browser stream kills the leg.
+    The groups are selectors (not urltest: every urltest probe is a handshake, and a sticky choice is not released
+    on timeouts); priority and automatic return are held by bin/cascade-agent (launchd) from the client's error log. -#}
+{%- set dev = 'devices/' ~ client_device ~ '/' -%}
+{
+{#- The client log is deliberately not written to a file: in error lines sing-box prints the addresses and ports of
+    the cascade servers ("remote error: … dial tcp <exit IP>:<port>") — the exit IP must not lie on the Mac. The agent
+    reads the errors from the Clash API stream; to look at them with addresses masked: `make agent-errors`. -#}
+  "log": { "level": "warn", "timestamp": true },
+  "dns": {
+    "servers": [ { "type": "local", "tag": "local" } ],
+    "final": "local"
+  },
+  "inbounds": [
+    { "type": "mixed", "tag": "mixed-in", "listen": "{{ client_mixed_addr }}", "listen_port": {{ client_mixed_port | int }} }
+  ],
+  "outbounds": [
+    {%- for e in cascade_entries %}{%- set k = 'entries/' ~ e ~ '/' %}
+    {
+      "type": "vless", "tag": "{{ e }}-reality",
+      "server": "{{ cascade_entry_ip[e] }}", "server_port": {{ cascade_kv[k ~ 'port_reality'] | int }},
+      "uuid": "{{ cascade_kv[dev ~ 'uuid'] }}",
+      "multiplex": {{ client_mux | to_json }},
+      "tls": {
+        "enabled": true, "server_name": "{{ entry_reality_host }}",
+        "utls": { "enabled": true, "fingerprint": "{{ entry_utls_fingerprint }}" },
+        "reality": { "enabled": true, "public_key": "{{ cascade_kv[k ~ 'reality_public_key'] }}", "short_id": "{{ cascade_kv[k ~ 'reality_short_id'] }}" }
+      }
+    },
+    {
+      "type": "hysteria2", "tag": "{{ e }}-hy2",
+      "server": "{{ cascade_entry_ip[e] }}", "server_port": {{ cascade_kv[k ~ 'hy2_port'] | int }},
+      "password": "{{ cascade_kv[k ~ 'hy2_password'] }}",
+      "obfs": { "type": "salamander", "password": "{{ cascade_kv[k ~ 'hy2_obfs_password'] }}" },
+      "tls": { "enabled": true, "server_name": "{{ entry_hy2_sni }}", "insecure": true, "alpn": [ "h3" ] }
+    },
+    {%- endfor %}
+    {
+      "type": "selector", "tag": "reality",
+      "outbounds": {{ (cascade_entries | map('regex_replace', '$', '-reality') | list) | to_json }},
+      "default": "{{ cascade_entries[0] }}-reality"
+    },
+    {
+      "type": "selector", "tag": "hy2",
+      "outbounds": {{ (cascade_entries | map('regex_replace', '$', '-hy2') | list) | to_json }},
+      "default": "{{ cascade_entries[0] }}-hy2"
+    },
+    { "type": "selector", "tag": "cascade", "outbounds": [ "reality", "hy2" ], "default": "reality" },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "default_domain_resolver": { "server": "local", "strategy": "prefer_ipv4" },
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "clash_mode": "Direct", "outbound": "direct" },
+      { "clash_mode": "Global", "outbound": "cascade" },
+      { "ip_is_private": true, "outbound": "direct" },
+      { "rule_set": [ "geosite-ru" ], "outbound": "direct" },
+      { "protocol": "quic", "action": "reject" }
+    ],
+    "rule_set": [
+      {
+        "type": "remote", "tag": "geosite-ru", "format": "binary",
+        "url": "{{ ruleset_base_geosite }}/geosite-category-ru.srs",
+        "http_client": { "domain_resolver": "local" }
+      }
+    ],
+{# auto_detect_interface stays off: on a Mac that runs another VPN (routes 0/1 and 128/1 through utun while
+   "default" stays on en0) sing-box picks en0 and all outgoing traffic disappears into a black hole.
+   The profile is a plain mixed proxy without TUN — no interface binding is needed. For TUN clients
+   (iOS/Streisand) — switch it on. QUIC is rejected: browsers fall back to TCP, which inside a TCP tunnel is faster
+   and costs no UDP flows in the tunnel (RU domains are matched by earlier rules, for them QUIC stays direct). #}
+    "final": "cascade"
+  },
+  "experimental": {
+    "clash_api": { "external_controller": "{{ client_clash_api }}" },
+    "cache_file": { "enabled": true }
+  }
+}

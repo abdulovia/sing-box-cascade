@@ -1,0 +1,79 @@
+{%- set out = namespace(list=[], sel=[]) -%}
+{%- set out.list = out.list + ['{ "type": "direct", "tag": "direct" }'] -%}
+{%- set out.sel = out.sel + ['direct'] -%}
+{%- if cascade_kv['exit/warp_private_key'] | default('') | length > 0 -%}
+{%- set warp = {"type": "wireguard", "tag": "warp",
+                "server": cascade_kv['exit/warp_endpoint'], "server_port": 2408,
+                "local_address": [cascade_kv['exit/warp_address_v4']] + ([cascade_kv['exit/warp_address_v6']] if cascade_kv['exit/warp_address_v6'] | default('') | length > 0 else []),
+                "private_key": cascade_kv['exit/warp_private_key'], "peer_public_key": cascade_kv['exit/warp_peer_public_key'],
+                "reserved": cascade_kv['exit/warp_reserved'] | default('') | split(',') | map('int') | list, "mtu": 1280} -%}
+{%- set out.list = out.list + [warp | to_json] -%}
+{%- set out.sel = out.sel + ['warp'] -%}
+{%- endif -%}
+{%- if cascade_kv['exit/isp_server'] | default('') | length > 0 -%}
+{%- set isp = {"type": "socks", "tag": "isp-proxy", "server": cascade_kv['exit/isp_server'],
+               "server_port": cascade_kv['exit/isp_port'] | int, "version": "5",
+               "username": cascade_kv['exit/isp_username'] | default(''), "password": cascade_kv['exit/isp_password'] | default('')} -%}
+{%- set out.list = out.list + [isp | to_json] -%}
+{%- set out.sel = out.sel + ['isp-proxy'] -%}
+{%- endif -%}
+{%- set selector = {"type": "selector", "tag": "ai-egress", "outbounds": out.sel, "default": "direct"} -%}
+{
+  "log": { "level": "warn", "timestamp": true },
+  "dns": {
+    "servers": [ { "type": "local", "tag": "local" } ],
+    "final": "local"
+  },
+  "inbounds": [
+    {
+      "type": "shadowsocks", "tag": "in-ss",
+      "listen": "::", "listen_port": {{ cascade_kv['exit/ss_port'] | int }},
+      "method": "2022-blake3-aes-128-gcm", "password": "{{ cascade_kv['exit/ss_password'] }}",
+      "multiplex": { "enabled": true }
+    },
+    {
+      "type": "vless", "tag": "in-reality",
+      "listen": "::", "listen_port": {{ cascade_kv['exit/reality_port'] | int }},
+      {#- The users are the entries of the cascade (Reality without Vision + mux): few TLS connections across the border (docs/censorship-notes.md). -#}
+      "multiplex": {{ entry_mux | to_json }},
+      "users": [ { "uuid": "{{ cascade_kv['exit/uuid'] }}" } ],
+      "tls": {
+        "enabled": true,
+        "server_name": "{{ exit_reality_host }}",
+        "reality": {
+          "enabled": true,
+          "handshake": {
+            "server": "{{ exit_reality_host }}", "server_port": 443,
+            "domain_resolver": { "server": "local", "strategy": "{{ reality_handshake_strategy }}" }
+          },
+          "private_key": "{{ cascade_kv['exit/reality_private_key'] }}",
+          "short_id": [ "{{ cascade_kv['exit/reality_short_id'] }}" ]
+        }
+      }
+    }
+  ],
+  "outbounds": [
+{{ (out.list + [selector | to_json]) | join(',\n') | indent(4, true) }}
+  ],
+  "route": {
+    "default_domain_resolver": { "server": "local", "strategy": "{{ cascade_dns_strategy }}" },
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "ip_is_private": true, "action": "reject" },
+      { "rule_set": [ "ai-chat-!cn" ], "outbound": "ai-egress" }
+    ],
+    "rule_set": [
+      {
+        "type": "remote", "tag": "ai-chat-!cn", "format": "binary",
+        "url": "{{ ruleset_base_geosite }}/geosite-category-ai-!cn.srs",
+        "http_client": { "domain_resolver": "local" }
+      }
+    ],
+    "final": "direct"
+  },
+  "experimental": {
+    "clash_api": { "external_controller": "127.0.0.1:9090" },
+    "cache_file": { "enabled": true }
+  }
+}

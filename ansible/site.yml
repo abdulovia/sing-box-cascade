@@ -1,0 +1,52 @@
+---
+# Controller: run it through the Makefile targets — they export SSH_ASKPASS=pb for hosts with password authentication.
+- name: Controller — prepare
+  hosts: local
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Directory for the ControlMaster sockets
+      ansible.builtin.file:
+        path: "{{ lookup('env', 'HOME') }}/.ansible/cp"
+        state: directory
+        mode: "0700"
+
+# The cascade: a censored network → RU entry → exit abroad. Secrets are in pb kv, not in the repository.
+# Tags: install (packages, sing-box) · config (configs) · client (the profile of this Mac) · verify · secrets
+
+- name: Entry (VPS inside the censored network)
+  hosts: entry
+  become: true
+  roles:
+    - {role: cascade_facts, tags: always}
+    - {role: common, tags: install}
+    - {role: singbox, tags: install}
+    - {role: entry, tags: [config, entry]}
+
+- name: Exit (VPS abroad)
+  hosts: exit
+  become: true
+  roles:
+    - {role: cascade_facts, tags: always}
+    - {role: common, tags: install}
+    - {role: singbox, tags: install}
+    - {role: exit, tags: [config, exit]}
+
+- name: Client (Mac)
+  hosts: local
+  roles:
+    - {role: cascade_facts, tags: always}
+    - {role: client, tags: client}
+
+- name: Checks on the entries
+  hosts: entry
+  become: true
+  roles:
+    - {role: cascade_facts, tags: always}
+    - {role: verify_remote, tags: verify}
+
+- name: Checks on the Mac
+  hosts: local
+  roles:
+    - {role: cascade_facts, tags: always}
+    - {role: verify, tags: verify}

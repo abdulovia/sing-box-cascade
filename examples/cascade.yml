@@ -1,0 +1,24 @@
+---
+# Your cascade. Copy to ./cascade.yml (git-ignored) next to the Makefile, or point CASCADE_VARS at this file:
+#
+#   make entry CASCADE_VARS=~/infra/cascade.yml ANSIBLE_INVENTORY=~/infra/hosts.ini
+#
+# Every alias must exist in `pb ls`, with its `ip` in the Keychain. The SSH host to the exit is reached through an
+# entry (`pb add <exit> … --jump <entry>`), so home devices never connect to the exit directly.
+
+# Entries in the order of leg A priority (the first one is primary). Use different hosting providers: a wave of
+# blocking that covers the ranges of one provider must not take the whole cascade down.
+cascade_entries: [entry-a, entry-b]
+cascade_exit: exit-1
+
+# Client accounts of leg A (one Reality UUID and one WireGuard key each). They work on every entry; a lost device
+# means removing one account, the others keep working.
+cascade_devices: [laptop, phone]
+# The device whose profile `make client` renders on this Mac — the one that speaks Reality through mux.
+client_device: laptop
+
+# The country the exit must show to the outside world (checked by verify V2 and V4).
+cascade_expect_country: KZ
+
+# SSH by password instead of keys (the default is keys) — see docs/threat-model.md.
+# ssh_password_auth: true

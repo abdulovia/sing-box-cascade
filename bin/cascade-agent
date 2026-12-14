@@ -1,0 +1,429 @@
+#!/usr/bin/env python3
+"""cascade-agent — keeps the priority of leg A for the sing-box client on a Mac and writes the soak log (launchd daemon).
+
+Why it is built this way (docs/censorship-notes.md): an ISP counts TLS connections to an entry and, past a small
+budget, poisons TCP to it for minutes (net4people/bbs #546). Therefore:
+  * the client speaks Reality through mux — a handful of connections per entry — and the agent adds none of its
+    own: there are no scheduled Reality probes, health comes from the client's error log;
+  * error_strikes client errors about a Reality outbound within error_window → that outbound is "down" for cooldown;
+    the client's selectors move to the next in priority: another entry (Reality) → Hysteria2;
+  * when the cooldown is over there is exactly one probe (one handshake): answered → back, no answer → pause again.
+
+The agent owns the client's selectors (the config is rendered by `make client`; PB_AGENT_CONFIG or
+~/.config/pb/clients/agent.json): reality = [<entry>-reality…], hy2 = [<entry>-hy2…], cascade = [reality, hy2].
+Hysteria2 (UDP) is not covered by the TLS counter. The agent never reads or prints a secret: only outbound tags
+(entry aliases), error and connection counters, probe delays. Python 3.9 stdlib only.
+
+    cascade-agent run                  daemon (launchd KeepAlive)
+    cascade-agent once                 one cycle: recover after a pause, restore the selection, one soak line
+    cascade-agent status               selector choices, state of the entries, errors, active connections
+    cascade-agent errors SECONDS       stream the client's errors to the screen, addresses and ports replaced
+    cascade-agent select reality|hy2   by hand (until a DOWN event or manual_ttl); reality only while at least
+                                       one Reality outbound is alive
+    cascade-agent report               summary of the soak log and of the events
+
+Messages are English, PB_LANG=ru switches them to Russian. The agent log (agent.log) stays English: `report` parses it.
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import re
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+LOG_MAX = 262144
+CONFIG_DEFAULT = Path(os.path.expanduser("~/.config/pb/clients/agent.json"))
+ERROR_TAG_RE = re.compile(r"using outbound/[a-z0-9]+\[([^\]]+)\]")
+POST_CONN_RE = re.compile(r"connection (?:upload|download) closed")   # the connection was established — not the leg
+QUIET_ERRORS = (urllib.error.URLError, OSError, ValueError, KeyError)  # the client is not running or the API is away
+ADDR_RE = re.compile(r"\[(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{1,4}\](?::\d+)?|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?")
+
+_RU = {
+    "all Reality outbounds are down — wait for one to recover (cascade-agent status)":
+        "все Reality-outbound в дауне — сначала дождитесь возврата (cascade-agent status)",
+    "selector {selector}: {name} (manual, until a DOWN event or {ttl} s)":
+        "selector {selector}: {name} (вручную, до события DOWN или {ttl} с)",
+    "client errors for {seconds:.0f} s (addresses and ports replaced with <addr>)":
+        "ошибки клиента, {seconds:.0f} с (адреса и порты заменены на <addr>)",
+    "— {n} lines": "— {n} строк",
+    "DOWN for {minutes} more min": "DOWN ещё {minutes} мин",
+    "selector {selector}: {selected}   ({primary}: {primary_now}, {backup}: {backup_now})":
+        "selector {selector}: {selected}   ({primary}: {primary_now}, {backup}: {backup_now})",
+    "  {member:<32} {state:<14} errors in window: {errors}, active connections: {active}":
+        "  {member:<32} {state:<14} ошибок за окно: {errors}, активных соединений: {active}",
+    "no soak log yet: {path}": "журнала soak ещё нет: {path}",
+    "soak log: too little data ({n} lines)": "журнал soak: мало данных ({n} строк)",
+    "soak: {first} — {last}, {n} lines (every {period} s)": "soak: {first} — {last}, {n} строк (раз в {period} с)",
+    "  {selector:<8} {share:5.1f}% of the time": "  {selector:<8} {share:5.1f}% времени",
+    "  client errors (sum): {errors}": "  ошибки клиента (сумма): {errors}",
+    "  lines with DOWN: {samples}": "  строки с DOWN: {samples}",
+    "none": "нет",
+    "  DOWN/UP events: {n}{tail}": "  события DOWN/UP: {n}{tail}",
+    ", latest:": ", последние:",
+    "selectors follow the state; switches: {changed}": "селекторы по состоянию; переключения: {changed}",
+    "usage: cascade-agent run | once | status | report | select {primary}|{backup}":
+        "формат: cascade-agent run | once | status | report | select {primary}|{backup}",
+}
+
+
+def t(msg: str, **kw) -> str:
+    text = _RU.get(msg, msg) if os.environ.get("PB_LANG", "").lower() == "ru" else msg
+    return text.format(**kw) if kw else text
+
+
+# ---------- Clash API ----------
+
+def api(cfg: dict, path: str, method: str = "GET", body: dict | None = None, timeout: float = 10):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request("http://" + cfg["api"] + path, data=data, method=method,
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+    return json.loads(raw) if raw else None
+
+
+def q(name: str) -> str:
+    return urllib.parse.quote(name, safe="")
+
+
+def load_config() -> tuple[dict, Path]:
+    path = Path(os.environ.get("PB_AGENT_CONFIG") or CONFIG_DEFAULT)
+    cfg = json.loads(path.read_text())
+    cfg.setdefault("selector", "cascade")
+    cfg.setdefault("primary_group", "reality")
+    cfg.setdefault("backup", "hy2")
+    cfg.setdefault("backup_members", [])
+    cfg.setdefault("test_timeout_ms", 5000)
+    cfg.setdefault("error_strikes", 2)
+    cfg.setdefault("error_window", 20)
+    cfg.setdefault("cooldown", 360)
+    cfg.setdefault("tick", 5)
+    cfg.setdefault("soak_period", 300)
+    cfg.setdefault("manual_ttl", 600)
+    return cfg, path.parent
+
+
+def log(path: Path, msg: str) -> None:
+    if path.exists() and path.stat().st_size > LOG_MAX:      # rotation: one file back
+        path.replace(path.with_name(path.name + ".1"))
+    with path.open("a", encoding="utf-8") as f:
+        f.write(time.strftime("%Y-%m-%dT%H:%M:%S ") + msg + "\n")
+
+
+# ---------- agent ----------
+
+class Agent:
+    def __init__(self, cfg: dict, d: Path):
+        self.cfg, self.d = cfg, d
+        self.selector, self.primary, self.backup = cfg["selector"], cfg["primary_group"], cfg["backup"]
+        self.members = list(cfg["primary_members"]) + list(cfg["backup_members"])
+        self.state_p, self.log_p, self.soak_p = d / "agent-state.json", d / "agent.log", d / "soak.tsv"
+        self.state = json.loads(self.state_p.read_text()) if self.state_p.exists() else {}
+        for key, default in (("down", {}), ("errors", {}), ("errors_total", {}),
+                             ("manual_until", 0.0), ("last_soak", 0.0)):
+            self.state.setdefault(key, default)
+        self.query = urllib.parse.urlencode({"url": cfg["url"], "timeout": cfg["test_timeout_ms"]})
+
+    # -- state --
+
+    def save(self) -> None:
+        self.state_p.write_text(json.dumps(self.state))
+        self.state_p.chmod(0o600)
+
+    def down(self, tag: str) -> bool:
+        return self.state["down"].get(tag, 0) > time.time()
+
+    def alive(self, members: list) -> list:
+        return [m for m in members if not self.down(m)]
+
+    def selected(self, group: str):
+        return api(self.cfg, "/proxies/" + q(group)).get("now")
+
+    def select(self, group: str, name: str) -> None:
+        api(self.cfg, "/proxies/" + q(group), "PUT", {"name": name})
+
+    def test(self, tag: str):
+        """One probe of an outbound (through mux: no handshake while a session is alive). None — no answer."""
+        try:
+            return api(self.cfg, "/proxies/%s/delay?%s" % (q(tag), self.query),
+                       timeout=self.cfg["test_timeout_ms"] / 1000 + 5).get("delay")
+        except Exception:                              # HTTPException does not inherit from OSError — simply "no answer"
+            return None
+
+    def active_counts(self) -> dict:
+        """Active connections of the client per outbound (passively, from the Clash API)."""
+        counts: dict = {}
+        try:
+            conns = api(self.cfg, "/connections").get("connections") or []
+        except Exception:
+            return counts
+        for c in conns:
+            for m in self.members:
+                if m in (c.get("chains") or []):
+                    counts[m] = counts.get(m, 0) + 1
+        return counts
+
+    # -- decisions --
+
+    def desired(self) -> dict:
+        primary, backup = self.alive(self.cfg["primary_members"]), self.alive(self.cfg["backup_members"])
+        want = {}
+        if primary:
+            want[self.primary] = primary[0]
+        if backup:
+            want[self.backup] = backup[0]
+        if primary or backup:
+            want[self.selector] = self.primary if primary else self.backup
+        return want
+
+    def apply(self, force: bool = False) -> list:
+        """Brings the selectors in line with the state; returns the list of switches made."""
+        changed = []
+        for group, member in self.desired().items():
+            if group == self.selector and not force and time.time() < self.state["manual_until"]:
+                continue                                   # a manual choice holds for its own time
+            if self.selected(group) != member:
+                self.select(group, member)
+                changed.append("%s=%s" % (group, member))
+        return changed
+
+    def mark_error(self, tag: str) -> None:
+        if tag not in self.members:
+            return
+        now = time.time()
+        self.state["errors_total"][tag] = self.state["errors_total"].get(tag, 0) + 1
+        if self.down(tag):
+            return
+        errs = [x for x in self.state["errors"].get(tag, []) if now - x <= self.cfg["error_window"]]
+        errs.append(now)
+        if len(errs) < self.cfg["error_strikes"]:
+            self.state["errors"][tag] = errs
+            return
+        self.state["errors"][tag] = []
+        self.state["down"][tag] = now + self.cfg["cooldown"]
+        self.state["manual_until"] = 0.0
+        log(self.log_p, "DOWN %s: %d client errors in %d s" % (tag, len(errs), self.cfg["error_window"]))
+        self.save()
+        self.reroute()
+
+    def reroute(self) -> None:
+        """Selectors follow the state; if the API does not answer (the client is restarting) the next cycle catches up."""
+        self.save()
+        try:
+            self.log_route(self.apply(force=True))
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+            log(self.log_p, "client API away while moving the selectors (%s) — retrying in the loop" % type(e).__name__)
+
+    def recover(self) -> None:
+        """The pause of a "down" is over — one probe; without it no client errors will come (no traffic goes there)."""
+        now = time.time()
+        for tag, until in list(self.state["down"].items()):
+            if until > now:
+                continue
+            delay = self.test(tag)
+            if delay is None:
+                self.state["down"][tag] = now + self.cfg["cooldown"]
+                log(self.log_p, "STILL DOWN %s: the probe after the pause failed" % tag)
+                self.save()
+            else:
+                del self.state["down"][tag]
+                log(self.log_p, "UP %s: %d ms" % (tag, delay))
+                self.reroute()
+
+    def log_route(self, changed: list) -> None:
+        if changed:
+            log(self.log_p, "ROUTE " + ", ".join(changed))
+
+    def soak(self, force: bool = False) -> None:
+        now = time.time()
+        if not force and now - self.state["last_soak"] < self.cfg["soak_period"]:
+            return
+        active = self.active_counts()
+        cells = ["%s=DOWN" % m if self.down(m) else "%s=e%d/c%d" % (m, self.state["errors_total"].get(m, 0), active.get(m, 0))
+                 for m in self.members]
+        row = [time.strftime("%Y-%m-%dT%H:%M:%S"), "%s=%s" % (self.selector, self.selected(self.selector)),
+               "%s=%s" % (self.primary, self.selected(self.primary))] + cells
+        with self.soak_p.open("a", encoding="utf-8") as f:
+            f.write("\t".join(row) + "\n")
+        self.state["errors_total"], self.state["last_soak"] = {}, now
+
+    def tick(self, force_soak: bool = False) -> str:
+        """One cycle: bring back the downs, selectors per state (the client may have restarted), one soak line."""
+        self.recover()
+        changed = self.apply()
+        self.soak(force_soak)
+        self.save()
+        return ", ".join(changed)
+
+    def tail_errors(self, events: "queue.Queue") -> None:
+        """Tail of the client's error log: into the queue go the outbound tags whose connection did not establish."""
+        while True:
+            try:
+                with urllib.request.urlopen("http://%s/logs?level=error" % self.cfg["api"], timeout=None) as r:
+                    for line in r:
+                        try:
+                            payload = json.loads(line).get("payload", "")
+                        except ValueError:
+                            continue
+                        m = ERROR_TAG_RE.search(payload)
+                        if m and m.group(1) in self.members and not POST_CONN_RE.search(payload):
+                            events.put(m.group(1))
+            except Exception:                          # HTTPException included (not an OSError subclass): the error stream must
+                pass                                   # survive, or the daemon runs on and never sees a leg A failure
+            time.sleep(self.cfg["tick"])                # the client is not running / was restarted — reconnect
+
+    def run(self) -> int:
+        events: "queue.Queue" = queue.Queue()
+        threading.Thread(target=self.tail_errors, args=(events,), daemon=True).start()
+        while True:
+            try:
+                while True:                             # errors are handled at once, one by one
+                    self.mark_error(events.get(timeout=self.cfg["tick"]))
+            except queue.Empty:
+                pass
+            except QUIET_ERRORS:
+                pass                                   # the client is not running — stay quiet
+            except Exception as e:                     # the unexpected must not kill the daemon: the decision is already saved
+                log(self.log_p, "an error event was not handled (%s)" % type(e).__name__)
+            try:
+                self.tick()
+            except QUIET_ERRORS:
+                time.sleep(self.cfg["tick"])            # the client is not running
+            except Exception as e:
+                log(self.log_p, "cycle skipped (%s)" % type(e).__name__)
+                time.sleep(self.cfg["tick"])
+
+    def manual(self, name: str) -> int:
+        if name not in (self.primary, self.backup):
+            return 2
+        if name == self.primary and not self.alive(self.cfg["primary_members"]):
+            print(t("all Reality outbounds are down — wait for one to recover (cascade-agent status)"))
+            return 1
+        self.select(self.selector, name)
+        self.state["manual_until"] = time.time() + self.cfg["manual_ttl"]
+        self.save()
+        print(t("selector {selector}: {name} (manual, until a DOWN event or {ttl} s)",
+                selector=self.selector, name=name, ttl=self.cfg["manual_ttl"]))
+        return 0
+
+
+# ---------- commands ----------
+
+def stream_errors(cfg: dict, seconds: float) -> int:
+    """The client's error stream on the screen — addresses and ports replaced: in these lines sing-box prints the
+    addresses of the cascade servers ("remote error: … dial tcp <exit IP>:<port>"), so the log is never written to disk."""
+    print(t("client errors for {seconds:.0f} s (addresses and ports replaced with <addr>)", seconds=seconds))
+    n = 0
+    try:
+        with urllib.request.urlopen("http://%s/logs?level=error" % cfg["api"], timeout=seconds) as r:
+            for line in r:
+                try:
+                    payload = json.loads(line).get("payload", "")
+                except ValueError:
+                    continue
+                n += 1
+                print(ADDR_RE.sub("<addr>", payload)[:260])
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        if not isinstance(e, TimeoutError) and "timed out" not in str(e).lower():
+            sys.stderr.write("cascade-agent: %s: %s\n" % (type(e).__name__, e))
+            return 1
+    print(t("— {n} lines", n=n))
+    return 0
+
+
+def status(cfg: dict, a: Agent) -> int:
+    active = a.active_counts()
+    print(t("selector {selector}: {selected}   ({primary}: {primary_now}, {backup}: {backup_now})",
+            selector=a.selector, selected=a.selected(a.selector), primary=a.primary, primary_now=a.selected(a.primary),
+            backup=a.backup, backup_now=a.selected(a.backup)))
+    for m in a.members:
+        if a.down(m):
+            state = t("DOWN for {minutes} more min", minutes=max(1, round((a.state["down"][m] - time.time()) / 60)))
+        else:
+            state = "ok"
+        print(t("  {member:<32} {state:<14} errors in window: {errors}, active connections: {active}",
+                member=m, state=state, errors=len(a.state["errors"].get(m, [])), active=active.get(m, 0)))
+    return 0
+
+
+def report(cfg: dict, a: Agent) -> int:
+    if not a.soak_p.exists():
+        print(t("no soak log yet: {path}", path=a.soak_p))
+        return 0
+    rows = [l.split("\t") for l in a.soak_p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    if len(rows) < 2:
+        print(t("soak log: too little data ({n} lines)", n=len(rows)))
+        return 0
+    legs: dict = {}
+    errors: dict = {}
+    down_samples: dict = {}
+    span: list = []
+    for row in rows:
+        if len(row) < 3 or "=" not in row[1]:
+            continue                                  # rows of an older format
+        ts, sel, primary, *cells = row
+        span.append(ts)
+        sel = sel.split("=", 1)[1]
+        legs[sel] = legs.get(sel, 0) + 1
+        for c in cells:
+            m, _, v = c.partition("=")
+            if v == "DOWN":
+                down_samples[m] = down_samples.get(m, 0) + 1
+            elif v.startswith("e"):
+                errors[m] = errors.get(m, 0) + int(v[1:].split("/")[0])
+    if len(span) < 2:
+        print(t("soak log: too little data ({n} lines)", n=len(span)))
+        return 0
+    total = sum(legs.values())
+    print(t("soak: {first} — {last}, {n} lines (every {period} s)",
+            first=span[0], last=span[-1], n=len(span), period=cfg["soak_period"]))
+    for sel, n in sorted(legs.items()):
+        print(t("  {selector:<8} {share:5.1f}% of the time", selector=sel, share=100.0 * n / total))
+    print(t("  client errors (sum): {errors}", errors=", ".join("%s=%d" % kv for kv in sorted(errors.items()))))
+    print(t("  lines with DOWN: {samples}",
+            samples=", ".join("%s=%d" % kv for kv in sorted(down_samples.items())) or t("none")))
+    events = [l for l in (a.log_p.read_text(encoding="utf-8").splitlines() if a.log_p.exists() else [])
+              if " DOWN " in l or " UP " in l]
+    print(t("  DOWN/UP events: {n}{tail}", n=len(events), tail="" if not events else t(", latest:")))
+    for l in events[-5:]:
+        print("    " + l)
+    return 0
+
+
+def main(argv: list) -> int:
+    cfg, d = load_config()
+    cmd = argv[0] if argv else "once"
+    a = Agent(cfg, d)
+    if cmd == "run":
+        a.run()
+        return 0
+    if cmd == "once":
+        changed = a.tick(force_soak=True)
+        print(t("selectors follow the state; switches: {changed}", changed=changed or t("none")))
+        return 0
+    if cmd == "status":
+        return status(cfg, a)
+    if cmd == "errors" and len(argv) > 1:
+        return stream_errors(cfg, max(1.0, float(argv[1])))
+    if cmd == "report":
+        return report(cfg, a)
+    if cmd == "select" and len(argv) > 1:
+        return a.manual(argv[1])
+    sys.stderr.write(t("usage: cascade-agent run | once | status | report | select {primary}|{backup}",
+                       primary=a.primary, backup=a.backup) + "\n")
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as e:
+        sys.stderr.write("cascade-agent: %s: %s\n" % (type(e).__name__, e))
+        sys.exit(1)

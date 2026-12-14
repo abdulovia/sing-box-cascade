@@ -1,0 +1,11 @@
+[Unit]
+Description=sing-box-cascade: refresh the geosite-category-ru rule-set
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pb-ruleset-refresh
+Nice=10
+PrivateTmp=true
+NoNewPrivileges=true

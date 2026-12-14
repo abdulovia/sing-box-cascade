@@ -1,0 +1,88 @@
+---
+# EXIT — a VPS abroad. Leg B (entries → exit: SS-2022+mux / Reality), an egress selector for AI domains.
+# Firewall: the ports of leg B and SSH — only from the IPs of the entries (every entry of cascade_entries).
+
+- name: Config directory
+  ansible.builtin.file:
+    path: "{{ singbox_dir }}"
+    state: directory
+    owner: "{{ omit if cascade_dryrun else 'root' }}"
+    group: "{{ omit if cascade_dryrun else 'sing-box' }}"
+    mode: "0750"
+
+# A Reality server waits for the target's answer on every connection without a timeout — check the target before
+# the config is touched (see the entry role).
+- name: The Reality camouflage target is reachable from the exit (TLS 1.3, HTTP/2, IPv4)
+  ansible.builtin.command:
+    argv: [curl, -4, -s, -o, /dev/null, --max-time, "10", --tlsv1.3, --http2, -w,
+           "%{http_code} %{http_version}", "https://{{ exit_reality_host }}/"]
+  changed_when: false
+  register: exit_target_probe
+  failed_when: >-
+    exit_target_probe.rc != 0
+    or (exit_target_probe.stdout.split() | length) != 2
+    or exit_target_probe.stdout.split()[1] != "2"
+    or exit_target_probe.stdout.split()[0] | int < 200
+    or exit_target_probe.stdout.split()[0] | int > 399
+  when: not cascade_dryrun
+
+# diff: false — the config carries the addresses, ports and keys of leg B: no content under --diff.
+- name: Exit config
+  ansible.builtin.template:
+    src: exit.json.j2
+    dest: "{{ singbox_dir }}/config.json"
+    owner: "{{ omit if cascade_dryrun else 'root' }}"
+    group: "{{ omit if cascade_dryrun else 'sing-box' }}"
+    mode: "0640"
+  diff: false
+  notify: Restart sing-box
+
+- name: The exit config is valid (sing-box check)
+  ansible.builtin.command: "sing-box check -c {{ singbox_dir }}/config.json"
+  changed_when: false
+
+- name: ufw — leg B only from the IPs of the entries
+  community.general.ufw:
+    rule: allow
+    direction: in
+    proto: tcp
+    src: "{{ item.0 }}"
+    port: "{{ item.1 }}"
+    comment: "pb cascade leg B"
+  loop: "{{ cascade_entry_ip.values() | product([cascade_kv['exit/ss_port'], cascade_kv['exit/reality_port']]) | list }}"
+  no_log: true
+  when: not cascade_dryrun
+
+- name: ufw — SSH only from the IPs of the entries
+  community.general.ufw:
+    rule: allow
+    direction: in
+    proto: tcp
+    src: "{{ item }}"
+    port: "22"
+    comment: "pb ssh via entry"
+  loop: "{{ cascade_entry_ip.values() }}"
+  no_log: true
+  when: not cascade_dryrun and exit_ssh_only_from_entry | bool
+
+# After an entry is replaced, the allow rules of its former IP stay behind: drop every rule of ours whose source is
+# no longer an entry. The helper never prints rule text — addresses are secrets.
+- name: ufw — drop the rules of former entries (sources that are no longer entries)
+  ansible.builtin.command:
+    argv: "{{ ['pb-ufw-prune', '--field', 'source', '--comment', 'pb (cascade leg B|ssh via entry)', '--keep']
+           + (cascade_entry_ip.values() | list) }}"
+  register: exit_ufw_prune
+  changed_when: "'removed 0' not in exit_ufw_prune.stdout"
+  when: not cascade_dryrun
+  no_log: true
+
+- name: ufw — remove the general SSH access (the exit is reachable only through the entries)
+  community.general.ufw:
+    rule: allow
+    name: OpenSSH
+    delete: true
+  when: not cascade_dryrun and exit_ssh_only_from_entry | bool
+
+- name: Apply and start
+  ansible.builtin.meta: flush_handlers
+  when: not cascade_dryrun

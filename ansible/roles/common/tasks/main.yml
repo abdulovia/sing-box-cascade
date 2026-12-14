@@ -1,0 +1,84 @@
+---
+- name: Packages
+  ansible.builtin.apt:
+    name: [curl, ca-certificates, ufw, unattended-upgrades, chrony, mtr-tiny, jq]
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: BBR and fq (the TCP legs of the cascade)
+  ansible.posix.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_set: true
+    state: present
+  loop:
+    - {name: net.core.default_qdisc, value: fq}
+    - {name: net.ipv4.tcp_congestion_control, value: bbr}
+
+- name: Security updates without attendance
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    mode: "0644"
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+- name: sshd — hardening drop-in (the first value wins)
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-pb-hardening.conf
+    mode: "0644"
+    content: |
+      PermitRootLogin {{ 'yes' if ssh_password_auth | bool and pb_ssh_user | default('root') == 'root' else 'prohibit-password' }}
+      PasswordAuthentication {{ 'yes' if ssh_password_auth | bool else 'no' }}
+      KbdInteractiveAuthentication {{ 'yes' if ssh_password_auth | bool else 'no' }}
+      MaxAuthTries 3
+      LoginGraceTime 30
+      X11Forwarding no
+  register: sshd_hardening
+  notify: Restart sshd
+
+- name: fail2ban (ssh, with password login)
+  when: fail2ban_enabled | bool
+  block:
+    - name: fail2ban — install
+      ansible.builtin.apt:
+        name: fail2ban
+        state: present
+    - name: fail2ban — jail sshd
+      ansible.builtin.copy:
+        dest: /etc/fail2ban/jail.d/sshd.local
+        mode: "0644"
+        content: |
+          [sshd]
+          enabled = true
+          maxretry = 5
+          findtime = 10m
+          bantime = 1h
+      notify: Restart fail2ban
+
+- name: ufw — base
+  community.general.ufw:
+    direction: "{{ item.direction }}"
+    policy: "{{ item.policy }}"
+  loop:
+    - {direction: incoming, policy: deny}
+    - {direction: outgoing, policy: allow}
+
+- name: ufw — SSH (the exit role narrows it down to the IPs of the entries at the end)
+  community.general.ufw:
+    rule: allow
+    name: OpenSSH
+
+- name: ufw is enabled
+  community.general.ufw:
+    state: enabled
+
+# Housekeeping of our own ufw rules after a port rotation or an entry replacement (scripts/ufw-prune.sh).
+- name: Helper pb-ufw-prune
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/scripts/ufw-prune.sh"
+    dest: /usr/local/bin/pb-ufw-prune
+    owner: root
+    group: root
+    mode: "0755"
