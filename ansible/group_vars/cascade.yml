@@ -1,0 +1,7 @@
+---
+# Without ansible_password Ansible adds `-o PasswordAuthentication=no` to ssh and never asks for a password.
+# pb provides it: the lookup runs on the controller and nothing lands in the output; Ansible hands the password to
+# ssh through its own SSH_ASKPASS. A host without ssh_pass in the Keychain (key authentication) gets an empty value:
+# the failed lookup is ignored. The jump through an entry is made by `pb connect` with its own askpass.
+# A dry run (make check) works against an empty Keychain service — there are no passwords there.
+ansible_password: "{{ '' if (singbox_dryrun | default(false) | bool) else lookup('ansible.builtin.pipe', 'pb show ' ~ (inventory_hostname | regex_replace('^pb-', '')) ~ ' --field ssh_pass --reveal', errors='ignore') }}"

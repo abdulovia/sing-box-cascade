@@ -1,0 +1,56 @@
+---
+- name: Architecture → release name
+  ansible.builtin.set_fact:
+    sb_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_architecture] }}"
+
+- name: Download sing-box {{ singbox_version }} (sha256 is pinned in group_vars)
+  ansible.builtin.get_url:
+    url: "https://github.com/SagerNet/sing-box/releases/download/v{{ singbox_version }}/sing-box-{{ singbox_version }}-linux-{{ sb_arch }}.tar.gz"
+    dest: "/tmp/sing-box-{{ singbox_version }}-linux-{{ sb_arch }}.tar.gz"
+    checksum: "sha256:{{ singbox_sha256[sb_arch] }}"
+    mode: "0644"
+
+- name: Unpack
+  ansible.builtin.unarchive:
+    src: "/tmp/sing-box-{{ singbox_version }}-linux-{{ sb_arch }}.tar.gz"
+    dest: /tmp
+    remote_src: true
+    creates: "/tmp/sing-box-{{ singbox_version }}-linux-{{ sb_arch }}/sing-box"
+
+- name: Install the binary
+  ansible.builtin.copy:
+    src: "/tmp/sing-box-{{ singbox_version }}-linux-{{ sb_arch }}/sing-box"
+    dest: /usr/local/bin/sing-box
+    mode: "0755"
+    remote_src: true
+  notify: Restart sing-box
+
+- name: Service user (all ports are high — root is not needed)
+  ansible.builtin.user:
+    name: sing-box
+    system: true
+    home: "{{ singbox_state_dir }}"
+    shell: /usr/sbin/nologin
+
+- name: Directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: sing-box
+    mode: "0750"
+  loop:
+    - {path: "{{ singbox_dir }}", owner: root}            # config: readable by the group, writable by root only
+    - {path: "{{ singbox_state_dir }}", owner: sing-box}  # cache.db is written by sing-box itself
+
+- name: systemd unit
+  ansible.builtin.template:
+    src: sing-box.service.j2
+    dest: /etc/systemd/system/sing-box.service
+    mode: "0644"
+  notify: Restart sing-box
+
+- name: sing-box is enabled
+  ansible.builtin.systemd_service:
+    name: sing-box
+    enabled: true

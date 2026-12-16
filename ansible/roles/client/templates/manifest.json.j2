@@ -1,0 +1,13 @@
+{#- What `make client` rendered: aliases and paths only, no secrets. Read by local_chain_test.py and wg_live_test.py. -#}
+{%- set confs = {} -%}
+{%- for d in cascade_devices -%}{%- for e in cascade_entries -%}
+{%- set _ = confs.update({(d ~ '/' ~ e): client_dir ~ '/' ~ d ~ '-wg-' ~ e ~ '.conf'}) -%}
+{%- endfor -%}{%- endfor -%}
+{
+  "device": "{{ client_device }}",
+  "devices": {{ cascade_devices | to_json }},
+  "entries": {{ cascade_entries | to_json }},
+  "exit": "{{ cascade_exit }}",
+  "profile": "{{ client_dir }}/mac.json",
+  "wg_confs": {{ confs | to_json }}
+}

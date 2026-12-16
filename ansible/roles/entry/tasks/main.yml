@@ -1,0 +1,148 @@
+---
+# ENTRY — a VPS inside the censored network. Legs: A (clients → entry: Reality + Hysteria2 + WireGuard),
+# B (entry → exit: SS-2022+mux / Reality). RU domains go direct: the rule-set is a file, refreshed by a timer.
+
+- name: Directories of the config and of the rule-set
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ omit if cascade_dryrun else 'root' }}"
+    group: "{{ omit if cascade_dryrun else 'sing-box' }}"
+    mode: "0750"
+  loop:
+    - {path: "{{ singbox_dir }}"}
+    - {path: "{{ entry_ruleset_dir }}"}
+
+- name: Cache directory on the controller
+  ansible.builtin.file:
+    path: "{{ playbook_dir }}/../.cache"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  connection: local
+  become: false
+  run_once: true
+
+- name: Rule-set geosite-ru — a fresh copy on the controller
+  ansible.builtin.get_url:
+    url: "{{ entry_ruleset_ru_url }}"
+    dest: "{{ playbook_dir }}/../.cache/geosite-category-ru.srs"
+    mode: "0644"
+    force: true
+  delegate_to: localhost
+  connection: local
+  become: false
+  run_once: true
+  changed_when: false
+
+- name: Rule-set geosite-ru — onto the entry
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../.cache/geosite-category-ru.srs"
+    dest: "{{ entry_ruleset_dir }}/geosite-category-ru.srs"
+    owner: "{{ omit if cascade_dryrun else 'root' }}"
+    group: "{{ omit if cascade_dryrun else 'sing-box' }}"
+    mode: "0640"
+  diff: false
+
+# A Reality server "steals" the handshake from the target for every client connection and waits for the target's
+# answer without a timeout: an unreachable target = a dead Reality leg. Checked before the config is touched, over
+# the same address family that sing-box uses.
+- name: The Reality camouflage target is reachable from the entry (TLS 1.3, HTTP/2, IPv4)
+  ansible.builtin.command:
+    argv: [curl, -4, -s, -o, /dev/null, --max-time, "10", --tlsv1.3, --http2, -w,
+           "%{http_code} %{http_version}", "https://{{ entry_reality_host }}/"]
+  changed_when: false
+  register: entry_target_probe
+  failed_when: >-
+    entry_target_probe.rc != 0
+    or (entry_target_probe.stdout.split() | length) != 2
+    or entry_target_probe.stdout.split()[1] != "2"
+    or entry_target_probe.stdout.split()[0] | int < 200
+    or entry_target_probe.stdout.split()[0] | int > 399
+  when: not cascade_dryrun
+
+- name: Hysteria2 certificate
+  ansible.builtin.copy:
+    dest: "{{ singbox_dir }}/{{ item.dest }}"
+    content: "{{ item.content }}"
+    owner: "{{ omit if cascade_dryrun else 'root' }}"
+    group: "{{ omit if cascade_dryrun else 'sing-box' }}"
+    mode: "0640"
+  loop:
+    - {dest: hy2.crt, content: "{{ cascade_kv['entries/' ~ pb_alias ~ '/hy2_cert'] }}"}
+    - {dest: hy2.key, content: "{{ cascade_kv['entries/' ~ pb_alias ~ '/hy2_key'] }}"}
+  no_log: true
+  notify: Restart sing-box
+
+# diff: false — the config carries the addresses, ports and keys of the exit and of this entry: no content under --diff.
+- name: Entry config
+  ansible.builtin.template:
+    src: entry.json.j2
+    dest: "{{ singbox_dir }}/config.json"
+    owner: "{{ omit if cascade_dryrun else 'root' }}"
+    group: "{{ omit if cascade_dryrun else 'sing-box' }}"
+    mode: "0640"
+  diff: false
+  notify: Restart sing-box
+
+- name: The entry config is valid (sing-box check)
+  ansible.builtin.command: "sing-box check -c {{ singbox_dir }}/config.json"
+  changed_when: false
+
+- name: Rule-set refresh script
+  ansible.builtin.template:
+    src: pb-ruleset-refresh.j2
+    dest: /usr/local/bin/pb-ruleset-refresh
+    owner: root
+    mode: "0755"
+  when: not cascade_dryrun
+
+- name: Rule-set refresh timer
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "/etc/systemd/system/{{ item.dest }}"
+    owner: root
+    mode: "0644"
+  loop:
+    - {src: pb-ruleset-refresh.service.j2, dest: pb-ruleset-refresh.service}
+    - {src: pb-ruleset-refresh.timer.j2, dest: pb-ruleset-refresh.timer}
+  when: not cascade_dryrun
+  notify: Reload systemd
+
+- name: The rule-set refresh timer is enabled
+  ansible.builtin.systemd_service:
+    name: pb-ruleset-refresh.timer
+    enabled: true
+    state: started
+  when: not cascade_dryrun
+
+- name: ufw — leg A (Reality TCP, Hysteria2 UDP, WireGuard UDP)
+  community.general.ufw:
+    rule: allow
+    direction: in
+    proto: "{{ item.proto }}"
+    port: "{{ cascade_kv['entries/' ~ pb_alias ~ '/' ~ item.key] }}"
+    comment: "pb cascade leg A {{ item.key }}"
+  loop:
+    - {proto: tcp, key: port_reality}
+    - {proto: udp, key: hy2_port}
+    - {proto: udp, key: wg_port}
+  when: not cascade_dryrun
+  no_log: true
+
+# After a port rotation the former ALLOW rules stay open (a new value is a new rule): drop the leg A rules whose
+# port is no longer current. The helper never prints rule text — ports are secrets.
+- name: "ufw — drop the former leg A rules (after a port rotation)"
+  ansible.builtin.command:
+    argv: "{{ ['pb-ufw-prune', '--field', 'port', '--comment', 'pb cascade leg A', '--keep']
+           + [cascade_kv['entries/' ~ pb_alias ~ '/port_reality'],
+              cascade_kv['entries/' ~ pb_alias ~ '/hy2_port'],
+              cascade_kv['entries/' ~ pb_alias ~ '/wg_port']] }}"
+  register: entry_ufw_prune
+  changed_when: "'removed 0' not in entry_ufw_prune.stdout"
+  when: not cascade_dryrun
+  no_log: true
+
+- name: Apply and start
+  ansible.builtin.meta: flush_handlers
+  when: not cascade_dryrun

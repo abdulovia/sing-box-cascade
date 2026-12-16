@@ -1,0 +1,7 @@
+---
+# Topology for `make check` and `make chain-test` (matches dryrun.ini): one-time secrets, no real servers.
+cascade_entries: [entry-a, entry-b]
+cascade_exit: exit-1
+cascade_devices: [laptop, phone]
+client_device: laptop
+cascade_expect_country: KZ

@@ -1,0 +1,9 @@
+---
+# Restarting the daemon: launchd KeepAlive brings it back at once (bootout + bootstrap in one command).
+- name: Restart the leg A agent
+  ansible.builtin.shell: >
+    launchctl bootout gui/{{ ansible_user_uid }}/{{ client_agent_label }} 2>/dev/null || true;
+    launchctl bootstrap gui/{{ ansible_user_uid }}
+    "{{ agent_launch_dir }}/{{ client_agent_label }}.plist"
+  when: not cascade_dryrun
+  changed_when: true

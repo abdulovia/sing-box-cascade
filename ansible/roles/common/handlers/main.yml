@@ -1,0 +1,14 @@
+---
+- name: sshd — check the configuration
+  ansible.builtin.command: sshd -t
+  changed_when: false
+
+- name: Restart sshd
+  ansible.builtin.service:
+    name: ssh
+    state: restarted
+
+- name: Restart fail2ban
+  ansible.builtin.service:
+    name: fail2ban
+    state: restarted

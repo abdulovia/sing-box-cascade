@@ -1,0 +1,111 @@
+{#- ENTRY: leg A (clients → entry: Reality + Hysteria2 + WireGuard), leg B (entry → exit).
+    Secrets of this entry: cascade/entries/<alias>/*; client accounts: cascade/devices/*.
+    DNS: RU domains — locally (the direct route), everything else — through the exit (resolved abroad, no tampering).
+    Leg B — both transports with mux: few connections to the exit (the border TLS counter — docs/censorship-notes.md). -#}
+{%- set e = 'entries/' ~ pb_alias ~ '/' %}
+{
+  "log": { "level": "warn", "timestamp": true },
+  "dns": {
+    "servers": [
+      { "type": "local", "tag": "local" },
+      { "type": "udp", "tag": "via-exit", "server": "1.1.1.1", "server_port": 53, "detour": "to-exit" }
+    ],
+    "rules": [ { "rule_set": [ "geosite-ru" ], "server": "local" } ],
+    "final": "via-exit"
+  },
+  "inbounds": [
+    {
+      "type": "vless", "tag": "in-reality",
+      "listen": "::", "listen_port": {{ cascade_kv[e ~ 'port_reality'] | int }},
+      {#- mux is accepted: the Mac client speaks Reality without Vision + sing-mux (few TLS connections — see client_mux).
+          The flow in a request must match the flow of the account: for a phone (AmneziaVPN, no mux) it is Vision. -#}
+      "multiplex": {{ entry_mux | to_json }},
+      "users": [
+        {%- for d in cascade_devices %}
+        { "name": "{{ d }}", "uuid": "{{ cascade_kv['devices/' ~ d ~ '/uuid'] }}", "flow": "{{ '' if d == client_device else 'xtls-rprx-vision' }}" }{{ "," if not loop.last }}
+        {%- endfor %}
+      ],
+      "tls": {
+        "enabled": true,
+        "server_name": "{{ entry_reality_host }}",
+        "reality": {
+          "enabled": true,
+          "handshake": {
+            "server": "{{ entry_reality_host }}", "server_port": 443,
+            "domain_resolver": { "server": "local", "strategy": "{{ reality_handshake_strategy }}" }
+          },
+          "private_key": "{{ cascade_kv[e ~ 'reality_private_key'] }}",
+          "short_id": [ "{{ cascade_kv[e ~ 'reality_short_id'] }}" ]
+        }
+      }
+    },
+    {
+      "type": "hysteria2", "tag": "in-hy2",
+      "listen": "::", "listen_port": {{ cascade_kv[e ~ 'hy2_port'] | int }},
+      "obfs": { "type": "salamander", "password": "{{ cascade_kv[e ~ 'hy2_obfs_password'] }}" },
+      "users": [ { "name": "clients", "password": "{{ cascade_kv[e ~ 'hy2_password'] }}" } ],
+      "tls": {
+        "enabled": true,
+        "alpn": [ "h3" ],
+        "certificate_path": "{{ singbox_dir }}/hy2.crt",
+        "key_path": "{{ singbox_dir }}/hy2.key"
+      }
+    }
+  ],
+  "endpoints": [
+    {
+      "type": "wireguard", "tag": "in-wg",
+      "listen_port": {{ cascade_kv[e ~ 'wg_port'] | int }},
+      "mtu": {{ entry_wg_mtu | int }},
+      "private_key": "{{ cascade_kv[e ~ 'wg_private_key'] }}",
+      "peers": [
+        {%- for d in cascade_devices %}
+        { "public_key": "{{ cascade_kv['devices/' ~ d ~ '/wg_public_key'] }}", "allowed_ips": [ "{{ entry_wg_net }}.{{ entry_wg_host_base + loop.index0 }}/32" ] }{{ "," if not loop.last }}
+        {%- endfor %}
+      ]
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "shadowsocks", "tag": "to-exit-ss",
+      "server": "{{ exit_ip }}", "server_port": {{ cascade_kv['exit/ss_port'] | int }},
+      "method": "2022-blake3-aes-128-gcm", "password": "{{ cascade_kv['exit/ss_password'] }}",
+      "multiplex": { "enabled": true, "max_connections": 4, "min_streams": 4 }
+    },
+    {
+      "type": "vless", "tag": "to-exit-reality",
+      "server": "{{ exit_ip }}", "server_port": {{ cascade_kv['exit/reality_port'] | int }},
+      "uuid": "{{ cascade_kv['exit/uuid'] }}",
+      "multiplex": {{ leg_b_mux | to_json }},
+      "tls": {
+        "enabled": true, "server_name": "{{ exit_reality_host }}",
+        "utls": { "enabled": true, "fingerprint": "{{ entry_utls_fingerprint }}" },
+        "reality": { "enabled": true, "public_key": "{{ cascade_kv['exit/reality_public_key'] }}", "short_id": "{{ cascade_kv['exit/reality_short_id'] }}" }
+      }
+    },
+    {
+      "type": "urltest", "tag": "to-exit",
+      "outbounds": [ "to-exit-ss", "to-exit-reality" ],
+      "url": "{{ urltest_url }}",
+      "interval": "{{ urltest_interval }}", "tolerance": {{ urltest_tolerance | int }}, "idle_timeout": "{{ urltest_idle_timeout }}"
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "default_domain_resolver": { "server": "local", "strategy": "{{ cascade_dns_strategy }}" },
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "ip_is_private": true, "action": "reject" },
+      { "rule_set": [ "geosite-ru" ], "outbound": "direct" },
+      { "protocol": "quic", "action": "reject" }
+    ],
+    "rule_set": [
+      {
+        "type": "local", "tag": "geosite-ru", "format": "binary",
+        "path": "{{ entry_ruleset_dir }}/geosite-category-ru.srs"
+      }
+    ],
+    "final": "to-exit"
+  }
+}

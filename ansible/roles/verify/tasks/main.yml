@@ -1,0 +1,299 @@
+---
+# Checks on the Mac (through the local mixed proxy). IP addresses are never printed.
+# V1 — the server side of Reality from the entries themselves (loopback); V10 — mux keeps the number of TLS connections low.
+# verify_failover=true → V7 (leg B, in verify_remote) + V8 (the primary entry goes down);
+# verify_hy2=true → V9 (Reality closed on every entry → the agent moves the client to Hysteria2 and back).
+# The agent is passive (it decides from the client's errors): the checks that need a switch have to drive traffic.
+
+- name: pb doctor
+  ansible.builtin.command: pb doctor
+  changed_when: false
+
+- name: The client is listening
+  ansible.builtin.wait_for:
+    host: "{{ client_mixed_addr }}"
+    port: "{{ client_mixed_port }}"
+    timeout: 10
+
+# The server side of the Reality leg — from the entry itself through loopback (mux and Vision): it does not spend
+# the provider's budget of TLS connections and does not depend on the path client → entry.
+- name: "V1 — Reality self-test on the entries (loopback)"
+  ansible.builtin.shell: pb ssh {{ item }} "python3 -" < {{ playbook_dir }}/scripts/reality_selftest.py
+  loop: "{{ cascade_entries }}"
+  register: v1
+  changed_when: false
+  failed_when: false
+
+- name: "V1 — result"
+  ansible.builtin.assert:
+    that: item.stdout is search('RESULT OK')
+    fail_msg: "{{ item.item }}: the Reality self-test failed — the entry is broken by itself (camouflage target? inbound?)"
+    success_msg: "{{ item.item }}: Reality OK (loopback: mux + Vision)"
+  loop: "{{ v1.results }}"
+  loop_control: {label: "{{ item.item }}"}
+
+- name: "V2 — the country seen by Cloudflare/OpenAI (through the cascade)"
+  ansible.builtin.command: >
+    curl -s --max-time 25 --socks5-hostname {{ client_mixed_addr }}:{{ client_mixed_port }}
+    https://chatgpt.com/cdn-cgi/trace
+  register: v_trace
+  changed_when: false
+
+- name: "V2 — the expected country"
+  ansible.builtin.assert:
+    that: "'loc=' ~ cascade_expect_country in v_trace.stdout"
+    fail_msg: "the exit is not seen as {{ cascade_expect_country }}: see v_trace"
+    success_msg: "V2 OK: loc={{ cascade_expect_country }}"
+
+- name: "V3 — OpenAI API without a key → 401 (403 = unsupported country)"
+  ansible.builtin.command: >
+    curl -s -o /dev/null -w '%{http_code}' --max-time 25
+    --socks5-hostname {{ client_mixed_addr }}:{{ client_mixed_port }} https://api.openai.com/v1/models
+  register: v_openai
+  changed_when: false
+
+- name: "V3 — status code"
+  ansible.builtin.assert:
+    that: v_openai.stdout == "401"
+    fail_msg: "OpenAI answered {{ v_openai.stdout }} — the exit IP is flagged, see phase 3"
+    success_msg: "V3 OK: 401"
+
+- name: "V4 — country and org by ipinfo (no IP)"
+  ansible.builtin.shell: >
+    curl -s --max-time 25 --socks5-hostname {{ client_mixed_addr }}:{{ client_mixed_port }} https://ipinfo.io/json
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("country","?"), "|", d.get("org","?"))'
+  register: v_info
+  changed_when: false
+
+- name: "V4 — result"
+  ansible.builtin.assert:
+    that: "v_info.stdout.startswith(cascade_expect_country)"
+    fail_msg: "the country of the exit did not match: {{ v_info.stdout }}"
+    success_msg: "V4 OK: {{ v_info.stdout }}"
+
+- name: "V5 — RTT client → every entry"
+  ansible.builtin.command: >
+    pb run {{ item }}/ip -- sh -c 'ping -c 5 -q "$PB_SECRET" | tail -1'
+  loop: "{{ cascade_entries }}"
+  register: v_rtt_entry
+  changed_when: false
+  failed_when: false
+
+- name: "V5 — result"
+  ansible.builtin.debug:
+    msg: "{{ item.item }}: {{ item.stdout.strip() or 'ping unavailable / no answer' }}"
+  loop: "{{ v_rtt_entry.results }}"
+  loop_control: {label: "{{ item.item }}"}
+
+- name: "V5b — which outbound the client chose (Reality is the primary one)"
+  ansible.builtin.uri:
+    url: "http://{{ client_clash_api }}/proxies/cascade"
+    return_content: true
+  register: v_sel
+  changed_when: false
+
+# The Clash API answers `text/plain` — the uri module does not parse it, the json is taken from content by hand.
+- name: "V5b — result"
+  ansible.builtin.assert:
+    that: (v_sel.content | from_json).now in ['reality', 'hy2']
+    fail_msg: "selector cascade = {{ (v_sel.content | from_json).now }}"
+    success_msg: "V5b: selector cascade → {{ (v_sel.content | from_json).now }}"
+
+- name: "V6 — active connections of the Mac (for the check «no direct connections to the exit»)"
+  ansible.builtin.shell: lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null | awk 'NR>1{print $9}' | sed -E 's/.*->//; s/:[0-9]+$//' | sort -u
+  register: v_conns
+  changed_when: false
+
+- name: "V6 — verdict (no_log: a comparison with the IP from pb)"
+  ansible.builtin.set_fact:
+    v6_ok: "{{ exit_ip not in (v_conns.stdout_lines | join(' ')) }}"
+  no_log: true
+
+- name: "V6 — result"
+  ansible.builtin.assert:
+    that: v6_ok | bool
+    fail_msg: "a direct connection Mac → exit found — check the client and the jump"
+    success_msg: "V6 OK: no direct connections to the exit"
+
+- name: "V10 — a batch of requests through the cascade (15 in parallel)"
+  ansible.builtin.shell: >
+    seq 15 | xargs -P 15 -I{} curl -s -o /dev/null --max-time 30
+    --socks5-hostname {{ client_mixed_addr }}:{{ client_mixed_port }} https://www.gstatic.com/generate_204
+    -w '%{http_code}\n' | sort | uniq -c | awk '{print $2, "x" $1}'
+  register: v10
+  changed_when: false
+
+- name: "V10 — all 15 answered 204"
+  ansible.builtin.assert:
+    that: v10.stdout_lines | length == 1 and v10.stdout_lines[0].startswith("204 x15")
+    fail_msg: "answers: {{ v10.stdout_lines }}"
+    success_msg: "V10 OK: 15 parallel requests through Reality+mux — all 204"
+
+# Delegating from a `hosts: local` play to an entry does not work: the password is looked up by inventory_hostname=localhost.
+# Hence the entries are reached through `pb ssh` in shell tasks.
+- name: "V10 — established TLS connections to the Reality port of the primary entry (seen from the entry)"
+  ansible.builtin.shell: |
+    pb ssh {{ cascade_entries[0] }} "bash -s" <<'EOF'
+    p=$(jq -r '.inbounds[] | select(.tag=="in-reality") | .listen_port' /etc/sing-box/config.json)
+    ss -tnH state established "( sport = :$p )" | wc -l | tr -d ' '
+    EOF
+  changed_when: false
+  register: v10_conns
+
+- name: "V10 — mux keeps the connections in check"
+  ansible.builtin.assert:
+    that: v10_conns.stdout | int <= client_mux.max_connections | int + 2
+    fail_msg: "TLS connections to the entry: {{ v10_conns.stdout }} (mux: not more than {{ client_mux.max_connections }})"
+    success_msg: "V10 OK: TLS connections to the primary entry — {{ v10_conns.stdout }} (requests ride the existing sessions)"
+
+- name: "V8 — skipped: a single entry, nothing to fail over to"
+  ansible.builtin.debug:
+    msg: "V8 needs at least two entries in cascade_entries — skipped"
+  when: verify_failover | default(false) | bool and cascade_entries | length < 2
+
+- name: "V8 — entry failover (the primary entry goes down)"
+  when: verify_failover | default(false) | bool and cascade_entries | length > 1
+  block:
+    - name: "V8 — stop sing-box on the primary entry"
+      ansible.builtin.command: pb ssh {{ cascade_entries[0] }} "systemctl stop sing-box"
+
+    - name: "V8 — the cascade lives through the second entry"
+      ansible.builtin.command: >
+        curl -s -o /dev/null -w '%{http_code}' --max-time 20
+        --socks5-hostname {{ client_mixed_addr }}:{{ client_mixed_port }} https://www.gstatic.com/generate_204
+      register: v8
+      until: v8.stdout == "204"
+      retries: 12
+      delay: 5
+      changed_when: false
+
+    - name: "V8 — the client moved to the second entry"
+      ansible.builtin.uri:
+        url: "http://{{ client_clash_api }}/proxies/reality"
+        return_content: true
+      register: v8_sel
+      changed_when: false
+
+    - name: "V8 — result"
+      ansible.builtin.assert:
+        that: (v8_sel.content | from_json).now == cascade_entries[1] ~ '-reality'
+        fail_msg: "reality → {{ (v8_sel.content | from_json).now }}"
+        success_msg: "V8 OK: the cascade survived the failure of the primary entry (reality → {{ (v8_sel.content | from_json).now }})"
+
+  always:
+    - name: "V8 — start sing-box on the primary entry"
+      ansible.builtin.command: pb ssh {{ cascade_entries[0] }} "systemctl start sing-box"
+
+# The Reality port is read on the entry itself from its config (it is not passed to the Mac). The block is raw iptables
+# (only our own DROP rules are counted: INPUT also carries a fail2ban rule with --dport):
+# `ufw insert 1 deny … <port>` on a port that already has an ALLOW answers "Skipping inserting existing rule" and
+# inserts nothing (ufw 0.36.2) — the check would then close nothing.
+- name: "V9 — the switch to Hysteria2 and back (Reality closed on every entry)"
+  when: verify_hy2 | default(false) | bool
+  block:
+    - name: "V9 — close the Reality port on every entry"
+      ansible.builtin.shell: |
+        pb ssh {{ item }} "bash -s" <<'EOF'
+        p=$(jq -r '.inbounds[] | select(.tag=="in-reality") | .listen_port' /etc/sing-box/config.json)
+        iptables  -C INPUT -p tcp --dport "$p" -j DROP 2>/dev/null || iptables  -I INPUT 1 -p tcp --dport "$p" -j DROP
+        ip6tables -C INPUT -p tcp --dport "$p" -j DROP 2>/dev/null || ip6tables -I INPUT 1 -p tcp --dport "$p" -j DROP
+        echo "drop: $(iptables -S INPUT | grep -c -- '--dport .* -j DROP')/$(ip6tables -S INPUT | grep -c -- '--dport .* -j DROP')"
+        EOF
+      loop: "{{ cascade_entries }}"
+      register: v9_deny
+      changed_when: true
+
+    - name: "V9 — the blocking rules are in place"
+      ansible.builtin.assert:
+        that: item.stdout.strip().split()[-1].split("/")[0] | int >= 1
+        fail_msg: "{{ item.item }}: the DROP rules did not land"
+        success_msg: "{{ item.item }}: the Reality port is closed"
+      loop: "{{ v9_deny.results }}"
+      loop_control: {label: "{{ item.item }}"}
+
+    # Established mux sessions of the client would survive the closed port — sing-box on the entries is restarted.
+    - name: "V9 — restart sing-box on the entries"
+      ansible.builtin.command: pb ssh {{ item }} "systemctl restart sing-box"
+      loop: "{{ cascade_entries }}"
+
+    # The agent is passive: it switches on client errors, so the errors need traffic — every attempt drives a request
+    # through the proxy and reads the selector.
+    - name: "V9 — traffic through the cascade until the agent moves the client to Hysteria2"
+      ansible.builtin.shell: >
+        curl -s -o /dev/null --max-time 9 --socks5-hostname {{ client_mixed_addr }}:{{ client_mixed_port }}
+        https://www.gstatic.com/generate_204;
+        curl -s --max-time 5 http://{{ client_clash_api }}/proxies/cascade
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)["now"])'
+      register: v9_hy2
+      until: (v9_hy2.stdout.strip().splitlines() or [''])[-1] == 'hy2'
+      retries: 24
+      delay: 2
+      changed_when: false
+
+    - name: "V9 — the cascade lives through Hysteria2"
+      ansible.builtin.command: >
+        curl -s -o /dev/null -w '%{http_code}' --max-time 20
+        --socks5-hostname {{ client_mixed_addr }}:{{ client_mixed_port }} https://www.gstatic.com/generate_204
+      register: v9_ok
+      until: v9_ok.stdout == "204"
+      retries: 6
+      delay: 5
+      changed_when: false
+
+    - name: "V9 — open the Reality port on every entry"
+      ansible.builtin.shell: |
+        pb ssh {{ item }} "bash -s" <<'EOF'
+        p=$(jq -r '.inbounds[] | select(.tag=="in-reality") | .listen_port' /etc/sing-box/config.json)
+        while iptables  -C INPUT -p tcp --dport "$p" -j DROP 2>/dev/null; do iptables  -D INPUT -p tcp --dport "$p" -j DROP; done
+        while ip6tables -C INPUT -p tcp --dport "$p" -j DROP 2>/dev/null; do ip6tables -D INPUT -p tcp --dport "$p" -j DROP; done
+        echo "left: $(iptables -S INPUT | grep -c -- '--dport .* -j DROP')/$(ip6tables -S INPUT | grep -c -- '--dport .* -j DROP')"
+        EOF
+      loop: "{{ cascade_entries }}"
+      register: v9_open
+      changed_when: true
+
+    - name: "V9 — no blocking rules are left"
+      ansible.builtin.assert:
+        that: item.stdout.strip().split()[-1] == "0/0"
+        fail_msg: "{{ item.item }}: DROP rules are left — remove them by hand"
+        success_msg: "{{ item.item }}: the Reality port is open"
+      loop: "{{ v9_open.results }}"
+      loop_control: {label: "{{ item.item}}"}
+
+    # The return is one probe after the agent's pause (client_agent_cooldown): we wait a little longer than the pause.
+    - name: "V9 — the agent brings the client back to Reality"
+      ansible.builtin.uri:
+        url: "http://{{ client_clash_api }}/proxies/cascade"
+        return_content: true
+      register: v9_back
+      until: (v9_back.content | from_json).now == 'reality'
+      retries: "{{ (client_agent_cooldown | int / 10) + 12 }}"
+      delay: 10
+      changed_when: false
+
+    - name: "V9 — result"
+      ansible.builtin.debug:
+        msg: "V9 OK: Reality closed → hy2 ({{ v9_hy2.attempts }} attempts), opened → reality after ~{{ (v9_back.attempts - 1) * 10 }} s"
+
+  always:
+    - name: "V9 — remove the temporary rules on every entry"
+      ansible.builtin.shell: |
+        pb ssh {{ item }} "bash -s" <<'EOF'
+        p=$(jq -r '.inbounds[] | select(.tag=="in-reality") | .listen_port' /etc/sing-box/config.json)
+        while iptables  -C INPUT -p tcp --dport "$p" -j DROP 2>/dev/null; do iptables  -D INPUT -p tcp --dport "$p" -j DROP; done
+        while ip6tables -C INPUT -p tcp --dport "$p" -j DROP 2>/dev/null; do ip6tables -D INPUT -p tcp --dport "$p" -j DROP; done
+        echo "left: $(iptables -S INPUT | grep -c -- '--dport .* -j DROP')/$(ip6tables -S INPUT | grep -c -- '--dport .* -j DROP')"
+        EOF
+      loop: "{{ cascade_entries }}"
+      register: v9_cleanup
+      changed_when: true
+      failed_when: false
+
+    - name: "V9 — nothing is left after the rules are removed"
+      ansible.builtin.assert:
+        that: item.stdout is defined and item.stdout.strip().split()[-1] == "0/0"
+        fail_msg: "{{ item.item }}: DROP rules are left — remove them by hand (iptables -D INPUT -p tcp --dport <port> -j DROP)"
+        success_msg: "{{ item.item }}: no temporary rules"
+      loop: "{{ v9_cleanup.results }}"
+      loop_control: {label: "{{ item.item}"}
+      when: item.stdout is defined

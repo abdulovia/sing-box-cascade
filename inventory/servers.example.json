@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "servers": [
+    {
+      "alias": "entry-a",
+      "provider": "example-hosting",
+      "region": "ru",
+      "role": "cascade-entry",
+      "tags": ["cascade"],
+      "ssh_user": "root",
+      "ssh_port": 22,
+      "auth": "password",
+      "jump": null,
+      "panel_url": "",
+      "website": "",
+      "tariff": "",
+      "fields": ["ip", "ssh_pass"]
+    },
+    {
+      "alias": "exit-1",
+      "provider": "example-hosting",
+      "region": "kz",
+      "role": "cascade-exit",
+      "tags": ["cascade"],
+      "ssh_user": "root",
+      "ssh_port": 22,
+      "auth": "key",
+      "jump": "entry-a",
+      "panel_url": "https://panel.example.com",
+      "website": "",
+      "tariff": "",
+      "fields": ["ip", "ssh_key", "panel_user", "panel_pass"]
+    }
+  ]
+}

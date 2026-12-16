@@ -1,0 +1,6 @@
+---
+# ansible-galaxy collection install -r ansible/requirements.yml
+# Needs ansible-core >= 2.14 (systemd_service, lookup errors=ignore); developed and verified with 2.22.
+collections:
+  - name: community.general   # ufw
+  - name: ansible.posix       # sysctl

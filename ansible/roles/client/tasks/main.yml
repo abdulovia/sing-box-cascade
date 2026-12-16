@@ -1,0 +1,135 @@
+---
+# CLIENT — Mac: the sing-box profile (a mixed proxy on 127.0.0.1), share links and WireGuard configs of the devices,
+# QR codes, the leg A agent (launchd). There is no exit IP here.
+# The rendered files carry the addresses, ports and keys of the entries: diff is off for every task that writes one.
+
+- name: Directory of the profiles
+  ansible.builtin.file:
+    path: "{{ client_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Mac profile
+  ansible.builtin.template:
+    src: mac.json.j2
+    dest: "{{ client_dir }}/mac.json"
+    mode: "0600"
+  register: client_profile
+  diff: false
+
+- name: The profile is valid (sing-box check)
+  ansible.builtin.command: "sing-box check -c {{ client_dir }}/mac.json"
+  changed_when: false
+
+- name: "Share links of the devices (AmneziaVPN: vless://; Hiddify, sing-box GUI, Streisand)"
+  ansible.builtin.template:
+    src: links.txt.j2
+    dest: "{{ client_dir }}/links-{{ device }}.txt"
+    mode: "0600"
+  loop: "{{ cascade_devices }}"
+  loop_control: {loop_var: device}
+  diff: false
+
+- name: The former common links file (before the split by devices) — remove
+  ansible.builtin.file:
+    path: "{{ client_dir }}/links.txt"
+    state: absent
+
+- name: "WireGuard configs of the devices (AmneziaVPN: «file with connection settings» .conf)"
+  ansible.builtin.template:
+    src: wg.conf.j2
+    dest: "{{ client_dir }}/{{ device }}-wg-{{ entry }}.conf"
+    mode: "0600"
+  vars:
+    entry: "{{ item.0 }}"
+    device: "{{ item.1 }}"
+  loop: "{{ cascade_entries | product(cascade_devices) | list }}"
+  loop_control: {label: "{{ item.1 }} ← {{ item.0 }}"}
+  diff: false
+
+- name: Manifest of the rendered files (aliases and paths, no secrets; read by the test scripts)
+  ansible.builtin.template:
+    src: manifest.json.j2
+    dest: "{{ client_dir }}/manifest.json"
+    mode: "0600"
+
+- name: "QR codes of the Reality links (PNG; the script takes the link from the file — only paths in argv)"
+  ansible.builtin.command:
+    argv: ["swift", "{{ playbook_dir }}/scripts/qrcode.swift", "{{ client_dir }}/qr-{{ item.1 }}-{{ item.0 }}.png",
+           "{{ client_dir }}/links-{{ item.1 }}.txt", "{{ cascade_entries.index(item.0) }}"]
+  loop: "{{ cascade_entries | product(cascade_devices) | list }}"
+  loop_control: {label: "{{ item.1 }} ← {{ item.0 }}"}
+  changed_when: false
+  failed_when: false   # QR is a convenience: without swift the profile and the links are ready all the same
+
+- name: Directory of the launchd jobs
+  ansible.builtin.file:
+    path: "{{ agent_launch_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Leg A agent — config
+  ansible.builtin.template:
+    src: agent.json.j2
+    dest: "{{ client_dir }}/agent.json"
+    mode: "0600"
+  notify: Restart the leg A agent
+
+- name: Leg A agent — launchd job
+  ansible.builtin.template:
+    src: cascade-agent.plist.j2
+    dest: "{{ agent_launch_dir }}/{{ client_agent_label }}.plist"
+    mode: "0644"
+  register: agent_plist
+  notify: Restart the leg A agent
+
+# The daemon runs bin/cascade-agent straight from the repository: a change of the code changes the fingerprint —
+# the daemon is restarted.
+- name: Leg A agent — code fingerprint
+  ansible.builtin.copy:
+    dest: "{{ client_dir }}/agent.sha256"
+    content: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../bin/cascade-agent') | hash('sha256') }}\n"
+    mode: "0600"
+  notify: Restart the leg A agent
+
+- name: Leg A agent — apply the restarts
+  ansible.builtin.meta: flush_handlers
+  when: not cascade_dryrun
+
+- name: brew — directory of the sing-box config
+  ansible.builtin.file:
+    path: "{{ client_brew_etc }}"
+    state: directory
+    mode: "0755"
+  when: not cascade_dryrun and ansible_facts['pkg_mgr'] | default('') in ['brew', 'homebrew']
+
+- name: brew — is there a former config (not our symlink)
+  ansible.builtin.stat:
+    path: "{{ client_brew_etc }}/config.json"
+    follow: false
+  register: brew_config
+  when: not cascade_dryrun and ansible_facts['pkg_mgr'] | default('') in ['brew', 'homebrew']
+
+- name: The former brew config — a backup (once)
+  ansible.builtin.copy:
+    src: "{{ client_brew_etc }}/config.json"
+    dest: "{{ client_brew_etc }}/config.json.brew-default"
+    remote_src: true
+    mode: "0644"
+  args:
+    creates: "{{ client_brew_etc }}/config.json.brew-default"
+  when: not cascade_dryrun and ansible_facts['pkg_mgr'] | default('') in ['brew', 'homebrew']
+        and brew_config.stat.exists and not brew_config.stat.islnk
+
+- name: brew config of sing-box → a symlink to the profile
+  ansible.builtin.file:
+    src: "{{ client_dir }}/mac.json"
+    dest: "{{ client_brew_etc }}/config.json"
+    state: link
+    force: true
+  when: not cascade_dryrun and ansible_facts['pkg_mgr'] | default('') in ['brew', 'homebrew']
+
+- name: The profile changed — apply it (make client-reload)
+  ansible.builtin.debug:
+    msg: "The Mac profile changed: apply it with `make client-reload` (sing-box restarts, connections break for about a second)"
+  when: client_profile is changed and not cascade_dryrun
