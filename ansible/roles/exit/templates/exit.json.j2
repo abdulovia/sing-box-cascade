@@ -1,13 +1,17 @@
 {%- set out = namespace(list=[], sel=[]) -%}
 {%- set out.list = out.list + ['{ "type": "direct", "tag": "direct" }'] -%}
 {%- set out.sel = out.sel + ['direct'] -%}
+{%- set endpoints = [] -%}
+{#- WARP is a WireGuard endpoint (sing-box 1.11+: there is no `wireguard` outbound any more); an endpoint takes part in a selector by its tag. -#}
 {%- if cascade_kv['exit/warp_private_key'] | default('') | length > 0 -%}
+{%- set peer = {"address": cascade_kv['exit/warp_endpoint'], "port": 2408, "public_key": cascade_kv['exit/warp_peer_public_key'],
+                "allowed_ips": ["0.0.0.0/0", "::/0"]} -%}
+{%- set reserved = cascade_kv['exit/warp_reserved'] | default('') | trim -%}
+{%- if reserved -%}{%- set _ = peer.update({"reserved": reserved | split(',') | map('int') | list}) -%}{%- endif -%}
 {%- set warp = {"type": "wireguard", "tag": "warp",
-                "server": cascade_kv['exit/warp_endpoint'], "server_port": 2408,
-                "local_address": [cascade_kv['exit/warp_address_v4']] + ([cascade_kv['exit/warp_address_v6']] if cascade_kv['exit/warp_address_v6'] | default('') | length > 0 else []),
-                "private_key": cascade_kv['exit/warp_private_key'], "peer_public_key": cascade_kv['exit/warp_peer_public_key'],
-                "reserved": cascade_kv['exit/warp_reserved'] | default('') | split(',') | map('int') | list, "mtu": 1280} -%}
-{%- set out.list = out.list + [warp | to_json] -%}
+                "address": [cascade_kv['exit/warp_address_v4']] + ([cascade_kv['exit/warp_address_v6']] if cascade_kv['exit/warp_address_v6'] | default('') | length > 0 else []),
+                "private_key": cascade_kv['exit/warp_private_key'], "peers": [peer], "mtu": 1280} -%}
+{%- set endpoints = endpoints + [warp | to_json] -%}
 {%- set out.sel = out.sel + ['warp'] -%}
 {%- endif -%}
 {%- if cascade_kv['exit/isp_server'] | default('') | length > 0 -%}
@@ -52,6 +56,11 @@
       }
     }
   ],
+{%- if endpoints | length > 0 %}
+  "endpoints": [
+{{ endpoints | join(',\n') | indent(4, true) }}
+  ],
+{%- endif %}
   "outbounds": [
 {{ (out.list + [selector | to_json]) | join(',\n') | indent(4, true) }}
   ],
