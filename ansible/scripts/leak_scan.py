@@ -168,11 +168,12 @@ def iter_git(repo: Path):
                 proc.stdin.write((sha + "\n").encode())
             proc.stdin.close()
             for sha, path in blobs:
+                # rev-list names trees of subdirectories too: every object is read in full, only blobs are scanned
                 header = proc.stdout.readline().decode().split()
-                size = int(header[2]) if len(header) == 3 and header[1] == "blob" else 0
+                size = int(header[2]) if len(header) == 3 else 0
                 data = proc.stdout.read(size)
                 proc.stdout.read(1)                               # the LF that terminates each object
-                if b"\x00" not in data[:8192]:
+                if len(header) == 3 and header[1] == "blob" and b"\x00" not in data[:8192]:
                     yield "%s:%s" % (sha[:12], path), data.decode("utf-8", "replace")
         finally:
             proc.stdout.close()

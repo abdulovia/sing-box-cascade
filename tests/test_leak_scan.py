@@ -134,11 +134,20 @@ class HistoryTest(unittest.TestCase):
         self.repo = Path(self.tmp.name)
         git(self.repo, "init", "-q", "-b", "main")
         (self.repo / "notes.md").write_text("clean v1\n")
+        (self.repo / "sub" / "deep").mkdir(parents=True)                  # trees come with a path from rev-list too
+        (self.repo / "sub" / "deep" / "nested.md").write_text("nested, clean\n")
+        (self.repo / "sub" / "blob.bin").write_bytes(b"\x89PNG\x00" + SECRET.encode())   # binary in history
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-q", "-m", "first")
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_trees_and_binaries_in_history_are_skipped(self):
+        where = [w for w, t in ls.iter_git(self.repo)]
+        self.assertTrue(any(w.endswith(":sub/deep/nested.md") for w in where), where)
+        self.assertFalse(any("blob.bin" in w for w in where), where)
+        self.assertTrue(any(w.startswith("commit ") for w in where))
 
     def test_secret_removed_from_the_tree_is_still_found_in_history(self):
         (self.repo / "secret.txt").write_text("value %s\n" % SECRET)
