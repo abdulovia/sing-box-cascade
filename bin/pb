@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import getpass
 import json
 import os
@@ -199,8 +200,6 @@ _RU = {
     "Access to servers by alias; secrets stay in the Keychain.": "Доступ к серверам по алиасу; секреты в Keychain.",
     "Also: pb run [-s] <alias|alias/field|kv/path>... -- <command>   ·   pb kv get|set|rm <path>  |  pb kv ls [prefix]":
         "Дополнительно: pb run [-s] <alias|alias/field|kv/path>... -- <команда>   ·   pb kv get|set|rm <path>  |  pb kv ls [prefix]",
-    "check the environment, the ssh Include and the generated ssh config; create the index":
-        "проверка окружения, Include, генерация ssh-конфига",
     "check the environment, the ssh Include and the generated ssh config; create the index":
         "проверка окружения, Include и ssh-конфига; создаёт индекс",
     "add a server (IP and key/password go to the Keychain)": "добавить сервер (IP и ключ/пароль → Keychain)",
@@ -1158,10 +1157,8 @@ def shuttle(addr: tuple[str, int]) -> int:
                 data = os.read(0, 65536)
                 if not data:
                     stdin_open = False
-                    try:
+                    with contextlib.suppress(OSError):
                         s.shutdown(socket.SHUT_WR)
-                    except OSError:
-                        pass
                 else:
                     s.sendall(data)
             if s in r:
@@ -1399,7 +1396,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version="pb " + __version__)
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("init", help=t("check the environment, the ssh Include and the generated ssh config; create the index")).set_defaults(func=cmd_init)
+    init_help = t("check the environment, the ssh Include and the generated ssh config; create the index")
+    sub.add_parser("init", help=init_help).set_defaults(func=cmd_init)
 
     cf = sub.add_parser("config", help=t("show non-secret settings ($PB_HOME/config.json)"))
     cf.add_argument("action", nargs="?", choices=["set"], help=t("set: inventory <file> | lang en|ru"))
