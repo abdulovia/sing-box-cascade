@@ -1,0 +1,18 @@
+target-version = "py39"
+line-length = 140
+extend-exclude = [".cache"]
+# The scripts have no extension: they are Python all the same.
+extend-include = ["bin/pb", "bin/cascade-agent", "tests/fakes/fake-tool", "tests/fakes/security"]
+
+[lint]
+select = ["E", "F", "W", "B", "I", "UP", "SIM"]
+ignore = [
+    "SIM108",   # ternary: the explicit if/else reads better next to the comments here
+    "UP031",    # % formatting stays: the scripts must run on Python 3.9 and read top to bottom
+]
+
+[lint.isort]
+known-first-party = ["leak_scan"]
+
+[lint.per-file-ignores]
+"tests/*" = ["E402"]   # the tests put ansible/scripts on sys.path before importing

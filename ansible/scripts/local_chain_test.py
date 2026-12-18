@@ -17,6 +17,8 @@ Run: make chain-test. Working directory: /tmp/pb-render/chain (configs and proce
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -36,6 +38,7 @@ MANIFEST = json.loads((R / "client" / "manifest.json").read_text())
 ENTRIES: list[str] = MANIFEST["entries"]
 OTHER_DEVICE = next((d for d in MANIFEST["devices"] if d != MANIFEST["device"]), None)
 PROCS: dict[str, subprocess.Popen] = {}
+LOGS: dict[str, io.TextIO] = {}
 
 
 # ---------- processes and waiting ----------
@@ -71,7 +74,7 @@ def wait_port(port: int, timeout: float = 15) -> None:
 
 
 def start(name: str, port: int | None) -> None:
-    log = open(W / f"{name}.log", "w")
+    log = LOGS[name] = open(W / f"{name}.log", "w")  # noqa: SIM115 — the child writes into it; stop() closes it
     PROCS[name] = subprocess.Popen(["sing-box", "run", "-c", str(W / f"{name}.json"), "-D", str(W / f"{name}.state")],
                                    stdout=log, stderr=subprocess.STDOUT)
     if port is None:
@@ -88,6 +91,10 @@ def stop(name: str) -> None:
             p.wait(5)
         except subprocess.TimeoutExpired:
             p.kill()
+        p.wait()
+    log = LOGS.pop(name, None)
+    if log:
+        log.close()
 
 
 def stop_all() -> None:
@@ -235,14 +242,10 @@ class Forwarder(threading.Thread):
 
     @staticmethod
     def rst(s: socket.socket) -> None:
-        try:
+        with contextlib.suppress(OSError):
             s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-        except OSError:
-            pass
-        try:
+        with contextlib.suppress(OSError):
             s.close()
-        except OSError:
-            pass
 
     def pipe(self, c: socket.socket) -> None:
         u = None
@@ -262,10 +265,8 @@ class Forwarder(threading.Thread):
                     pass
                 finally:
                     for s in (src, dst):
-                        try:
+                        with contextlib.suppress(OSError):
                             s.shutdown(socket.SHUT_RDWR)
-                        except OSError:
-                            pass
             ts = [threading.Thread(target=pump, args=(a, b), daemon=True) for a, b in ((c, u), (u, c))]
             for t in ts:
                 t.start()
@@ -319,7 +320,7 @@ def start_agent() -> subprocess.Popen:
     (W / "agent.json").write_text(json.dumps(cfg))
     env = {**dict(os.environ), "PB_AGENT_CONFIG": str(W / "agent.json"), "PB_LANG": "en"}
     agent = Path(__file__).resolve().parents[2] / "bin" / "cascade-agent"
-    out = open(W / "agent-stderr.log", "w")
+    out = LOGS["agent"] = open(W / "agent-stderr.log", "w")  # noqa: SIM115 — the child writes into it; stop() closes it
     PROCS["agent"] = subprocess.Popen([sys.executable, str(agent), "run"], env=env, stdout=out, stderr=subprocess.STDOUT)
     time.sleep(1.0)                                              # the time to connect to /logs
     return PROCS["agent"]
@@ -378,16 +379,16 @@ def scenario_wg() -> None:
     log = plain(W / "entry-1.log")
     check("4c entry: an RU domain goes direct (routing by SNI, the entry log)",
           routed_via(log, "www.gosuslugi.ru") == "direct",
-          "\n".join(l for l in log.splitlines() if "gosuslugi" in l)[-700:])
+          "\n".join(line for line in log.splitlines() if "gosuslugi" in line)[-700:])
     check("4d entry: a foreign domain → the exit (routing by SNI, the entry log)",
           str(routed_via(log, "www.gstatic.com")).startswith("to-exit"),
-          "\n".join(l for l in log.splitlines() if "gstatic" in l)[-700:])
+          "\n".join(line for line in log.splitlines() if "gstatic" in line)[-700:])
     check("4e DNS through the tunnel is accepted by the entry (dns: exchanged)",
           re.search(r"dns: exchanged www\.gstatic\.com", log) is not None,
-          "\n".join(l for l in log.splitlines() if "dns" in l.lower())[-700:])
+          "\n".join(line for line in log.splitlines() if "dns" in line.lower())[-700:])
     check("4f DNS of a foreign domain goes through the exit (a 1.1.1.1:53 packet via to-exit in the entry log)",
           re.search(r"to-exit-\w+\]: outbound multiplex packet connection to 1\.1\.1\.1:53", log) is not None,
-          "\n".join(l for l in log.splitlines() if "1.1.1.1" in l)[-500:])
+          "\n".join(line for line in log.splitlines() if "1.1.1.1" in line)[-500:])
     stop("wg-client")
 
 

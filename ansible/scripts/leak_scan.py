@@ -77,7 +77,7 @@ class DenyList:
         self.regex = re.compile("(?:" + "|".join(parts) + ")", re.IGNORECASE) if terms else None
 
     @classmethod
-    def from_file(cls, path: Path) -> "DenyList":
+    def from_file(cls, path: Path) -> DenyList:
         terms: list[tuple[int, str]] = []
         if path.is_file():
             for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

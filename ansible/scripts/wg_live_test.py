@@ -115,7 +115,7 @@ def main() -> int:
                     time.sleep(0.2)
             if proc.poll() is not None:
                 print("The temporary sing-box did not start:")
-                print("\n".join(mask(l) for l in open(log_path).read().splitlines()[-8:]))
+                print("\n".join(mask(line) for line in Path(log_path).read_text().splitlines()[-8:]))
                 return 2
 
             for i in range(1, a.rounds + 1):
@@ -143,7 +143,7 @@ def main() -> int:
           + (f"; the first failure at second {first_fail}" if first_fail is not None else ""))
     if ok != a.rounds:
         with open(log_path, encoding="utf-8") as f:
-            lines = [mask(l) for l in f.read().splitlines()]
+            lines = [mask(line) for line in f.read().splitlines()]
         print("--- log of the temporary sing-box (addresses and ports replaced), last lines:")
         print("\n".join(lines[-12:]))
     shutil.rmtree(work, ignore_errors=True)

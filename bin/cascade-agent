@@ -262,7 +262,7 @@ class Agent:
         self.save()
         return ", ".join(changed)
 
-    def tail_errors(self, events: "queue.Queue") -> None:
+    def tail_errors(self, events: queue.Queue) -> None:
         """Tail of the client's error log: into the queue go the outbound tags whose connection did not establish."""
         while True:
             try:
@@ -280,7 +280,7 @@ class Agent:
             time.sleep(self.cfg["tick"])                # the client is not running / was restarted — reconnect
 
     def run(self) -> int:
-        events: "queue.Queue" = queue.Queue()
+        events: queue.Queue = queue.Queue()
         threading.Thread(target=self.tail_errors, args=(events,), daemon=True).start()
         while True:
             try:
@@ -357,7 +357,7 @@ def report(cfg: dict, a: Agent) -> int:
     if not a.soak_p.exists():
         print(t("no soak log yet: {path}", path=a.soak_p))
         return 0
-    rows = [l.split("\t") for l in a.soak_p.read_text(encoding="utf-8").splitlines() if l.strip()]
+    rows = [line.split("\t") for line in a.soak_p.read_text(encoding="utf-8").splitlines() if line.strip()]
     if len(rows) < 2:
         print(t("soak log: too little data ({n} lines)", n=len(rows)))
         return 0
@@ -389,11 +389,11 @@ def report(cfg: dict, a: Agent) -> int:
     print(t("  client errors (sum): {errors}", errors=", ".join("%s=%d" % kv for kv in sorted(errors.items()))))
     print(t("  lines with DOWN: {samples}",
             samples=", ".join("%s=%d" % kv for kv in sorted(down_samples.items())) or t("none")))
-    events = [l for l in (a.log_p.read_text(encoding="utf-8").splitlines() if a.log_p.exists() else [])
-              if " DOWN " in l or " UP " in l]
+    events = [line for line in (a.log_p.read_text(encoding="utf-8").splitlines() if a.log_p.exists() else [])
+              if " DOWN " in line or " UP " in line]
     print(t("  DOWN/UP events: {n}{tail}", n=len(events), tail="" if not events else t(", latest:")))
-    for l in events[-5:]:
-        print("    " + l)
+    for line in events[-5:]:
+        print("    " + line)
     return 0
 
 

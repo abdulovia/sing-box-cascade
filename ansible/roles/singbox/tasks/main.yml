@@ -3,7 +3,8 @@
   ansible.builtin.set_fact:
     sb_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_architecture] }}"
 
-- name: Download sing-box {{ singbox_version }} (sha256 is pinned in group_vars)
+# The checksum of the archive is pinned in group_vars/all.yml.
+- name: Download sing-box {{ singbox_version }}
   ansible.builtin.get_url:
     url: "https://github.com/SagerNet/sing-box/releases/download/v{{ singbox_version }}/sing-box-{{ singbox_version }}-linux-{{ sb_arch }}.tar.gz"
     dest: "/tmp/sing-box-{{ singbox_version }}-linux-{{ sb_arch }}.tar.gz"
@@ -43,14 +44,14 @@
     - {path: "{{ singbox_dir }}", owner: root}            # config: readable by the group, writable by root only
     - {path: "{{ singbox_state_dir }}", owner: sing-box}  # cache.db is written by sing-box itself
 
-- name: systemd unit
+- name: Systemd unit
   ansible.builtin.template:
     src: sing-box.service.j2
     dest: /etc/systemd/system/sing-box.service
     mode: "0644"
   notify: Restart sing-box
 
-- name: sing-box is enabled
+- name: Enable sing-box
   ansible.builtin.systemd_service:
     name: sing-box
     enabled: true

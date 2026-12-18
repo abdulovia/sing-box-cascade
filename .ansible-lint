@@ -1,0 +1,13 @@
+# ansible-lint. Three rules are accepted on purpose; everything else has to be clean.
+
+skip_list:
+  # The roles register their results without a role prefix (v1, v8_sel, v9_ok, …), and the facts role publishes
+  # cascade_dryrun, cascade_is_entry and pb_alias under names every other role uses. Renaming them is not worth
+  # the regression risk.
+  - var-naming[no-role-prefix]
+  # curl, ufw and iptables are called directly on purpose: the checks need the exact options, the exit codes and
+  # the timing that the modules do not give (a request through the local SOCKS proxy, rules counted by hand).
+  - command-instead-of-module
+  # The pipes here are masks and filters (addresses cut out, lines counted); their failure modes are handled
+  # explicitly with register / failed_when / until. pipefail would turn a legitimate "no match" into a failure.
+  - risky-shell-pipe
