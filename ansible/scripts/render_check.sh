@@ -9,8 +9,35 @@ set -eu
 cd "$(dirname "$0")/../.."
 export ANSIBLE_CONFIG="$PWD/ansible/ansible.cfg"
 export PB_SERVICE="dev.patchbay.pb.dryrun"
+PB="$PWD/bin/pb"
 rm -rf /tmp/pb-render
 ansible-playbook ansible/site.yml -i ansible/inventory/dryrun.ini \
   -e @ansible/inventory/dryrun.vars.yml -e singbox_dryrun=true -e client_dir=/tmp/pb-render/client \
   --tags config,client,secrets "$@"
-echo "→ configs: /tmp/pb-render/{entry,exit,client}"
+
+# The optional egress of the exit — a WARP endpoint and an ISP proxy, switched on by the keys exit/warp_* and
+# exit/isp_* — is absent on a fresh clone. The exit is rendered once more with one-time values, so that this
+# branch is validated too.
+EGRESS_KEYS="warp_private_key warp_endpoint warp_address_v4 warp_address_v6 warp_peer_public_key warp_reserved
+             isp_server isp_port"
+egress_unset() {
+  for key in $EGRESS_KEYS; do "$PB" kv rm "cascade/exit/$key" >/dev/null 2>&1 || :; done
+}
+egress_unset
+for pair in \
+  'warp_private_key 'YFdmY2xvdWRmbGFyZXByaXZhdGVrZXkwMDAxMjM0NTY=' \' \
+  'warp_endpoint 192.0.2.10 \' \
+  'warp_address_v4 172.16.0.2/32 \' \
+  'warp_address_v6 2001:db8::2/128 \' \
+  'warp_peer_public_key 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=' \' \
+  'warp_reserved 0,0,0 \' \
+  'isp_server 192.0.2.20 \' \
+  'isp_port 1080' \
+do
+  "$PB" kv set "cascade/exit/${pair%% *}" "${pair#* }" >/dev/null
+done
+ansible-playbook ansible/site.yml -i ansible/inventory/dryrun.ini \
+  -e @ansible/inventory/dryrun.vars.yml -e singbox_dryrun=true -e singbox_dir=/tmp/pb-render/exit-egress \
+  --tags config --limit pb-exit-1
+egress_unset
+echo "→ configs: /tmp/pb-render/{entry,exit,client}; the exit with the optional egress: /tmp/pb-render/exit-egress"
