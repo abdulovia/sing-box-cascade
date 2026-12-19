@@ -1,0 +1,45 @@
+# The git hooks installed by `make hooks`.
+#   commit — secrets in the staged files, the linters, whitespace and syntax of the staged files;
+#   push   — the leak scan of the whole history (`make leak-scan`). It needs pb with its Keychain and the deny
+#            list, so it runs on the machine that owns them and skips itself where pb is not installed.
+repos:
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-yaml
+      - id: check-json
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-shebang-scripts-are-executable
+        # Templates of scripts are not executable themselves: the role sets the mode on the server.
+        exclude: \.j2$
+      - id: check-added-large-files
+        args: [--maxkb=300, --enforce-all]
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      # Lint only: the scripts are formatted by hand and must read top to bottom.
+      - id: ruff
+
+  - repo: local
+    hooks:
+      - id: leak-scan
+        name: leak scan of the tree and the whole history (pb and the deny list)
+        entry: >-
+          sh -c 'command -v pb >/dev/null 2>&1 ||
+          { echo "leak scan skipped: pb is not installed on this machine"; exit 0; };
+          exec python3 ansible/scripts/leak_scan.py --git .'
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

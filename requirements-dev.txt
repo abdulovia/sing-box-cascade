@@ -1,0 +1,7 @@
+# Tools for developing and checking the kit:  pip install -r requirements-dev.txt
+# (the kit itself needs nothing beyond Python 3.9 and ansible-core)
+ansible-core>=2.14
+ansible-lint
+ruff
+yamllint
+pre-commit
