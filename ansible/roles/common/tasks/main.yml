@@ -24,7 +24,7 @@
       APT::Periodic::Update-Package-Lists "1";
       APT::Periodic::Unattended-Upgrade "1";
 
-- name: sshd — hardening drop-in (the first value wins)
+- name: SSHD — hardening drop-in (the first value wins)
   ansible.builtin.copy:
     dest: /etc/ssh/sshd_config.d/00-pb-hardening.conf
     mode: "0644"
@@ -35,17 +35,22 @@
       MaxAuthTries 3
       LoginGraceTime 30
       X11Forwarding no
-  register: sshd_hardening
   notify: Restart sshd
 
-- name: fail2ban (ssh, with password login)
+# The drop-in is already on disk: an invalid sshd configuration is caught here, before the handler restarts
+# sshd with it (a restart on an invalid configuration would take the server away).
+- name: Check the sshd configuration
+  ansible.builtin.command: sshd -t
+  changed_when: false
+
+- name: Fail2ban (ssh, with password login)
   when: fail2ban_enabled | bool
   block:
-    - name: fail2ban — install
+    - name: Fail2ban — install
       ansible.builtin.apt:
         name: fail2ban
         state: present
-    - name: fail2ban — jail sshd
+    - name: Fail2ban — jail sshd
       ansible.builtin.copy:
         dest: /etc/fail2ban/jail.d/sshd.local
         mode: "0644"
@@ -57,7 +62,7 @@
           bantime = 1h
       notify: Restart fail2ban
 
-- name: ufw — base
+- name: UFW — base  # noqa: args[module] — the policies come from the list below
   community.general.ufw:
     direction: "{{ item.direction }}"
     policy: "{{ item.policy }}"
@@ -65,12 +70,12 @@
     - {direction: incoming, policy: deny}
     - {direction: outgoing, policy: allow}
 
-- name: ufw — SSH (the exit role narrows it down to the IPs of the entries at the end)
+- name: UFW — SSH (the exit role narrows it down to the IPs of the entries at the end)
   community.general.ufw:
     rule: allow
     name: OpenSSH
 
-- name: ufw is enabled
+- name: UFW is enabled
   community.general.ufw:
     state: enabled
 

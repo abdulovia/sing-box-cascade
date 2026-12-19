@@ -5,7 +5,7 @@
 # verify_hy2=true → V9 (Reality closed on every entry → the agent moves the client to Hysteria2 and back).
 # The agent is passive (it decides from the client's errors): the checks that need a switch have to drive traffic.
 
-- name: pb doctor
+- name: Run pb doctor
   ansible.builtin.command: pb doctor
   changed_when: false
 
@@ -55,7 +55,7 @@
 - name: "V3 — status code"
   ansible.builtin.assert:
     that: v_openai.stdout == "401"
-    fail_msg: "OpenAI answered {{ v_openai.stdout }} — the exit IP is flagged, see phase 3"
+    fail_msg: "OpenAI answered {{ v_openai.stdout }} — the exit IP is not accepted: change the exit IP, or use the optional egress"
     success_msg: "V3 OK: 401"
 
 - name: "V4 — country and org by ipinfo (no IP)"
@@ -99,7 +99,7 @@
     fail_msg: "selector cascade = {{ (v_sel.content | from_json).now }}"
     success_msg: "V5b: selector cascade → {{ (v_sel.content | from_json).now }}"
 
-- name: "V6 — active connections of the Mac (for the check «no direct connections to the exit»)"
+- name: "V6 — active connections of the Mac (for the check: no direct connections to the exit)"
   ansible.builtin.shell: lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null | awk 'NR>1{print $9}' | sed -E 's/.*->//; s/:[0-9]+$//' | sort -u
   register: v_conns
   changed_when: false
@@ -156,6 +156,7 @@
   block:
     - name: "V8 — stop sing-box on the primary entry"
       ansible.builtin.command: pb ssh {{ cascade_entries[0] }} "systemctl stop sing-box"
+      changed_when: true
 
     - name: "V8 — the cascade lives through the second entry"
       ansible.builtin.command: >
@@ -183,6 +184,7 @@
   always:
     - name: "V8 — start sing-box on the primary entry"
       ansible.builtin.command: pb ssh {{ cascade_entries[0] }} "systemctl start sing-box"
+      changed_when: true
 
 # The Reality port is read on the entry itself from its config (it is not passed to the Mac). The block is raw iptables
 # (only our own DROP rules are counted: INPUT also carries a fail2ban rule with --dport):
@@ -215,6 +217,7 @@
     - name: "V9 — restart sing-box on the entries"
       ansible.builtin.command: pb ssh {{ item }} "systemctl restart sing-box"
       loop: "{{ cascade_entries }}"
+      changed_when: true
 
     # The agent is passive: it switches on client errors, so the errors need traffic — every attempt drives a request
     # through the proxy and reads the selector.
@@ -258,7 +261,7 @@
         fail_msg: "{{ item.item }}: DROP rules are left — remove them by hand"
         success_msg: "{{ item.item }}: the Reality port is open"
       loop: "{{ v9_open.results }}"
-      loop_control: {label: "{{ item.item}}"}
+      loop_control: {label: "{{ item.item }}"}
 
     # The return is one probe after the agent's pause (client_agent_cooldown): we wait a little longer than the pause.
     - name: "V9 — the agent brings the client back to Reality"
@@ -295,5 +298,5 @@
         fail_msg: "{{ item.item }}: DROP rules are left — remove them by hand (iptables -D INPUT -p tcp --dport <port> -j DROP)"
         success_msg: "{{ item.item }}: no temporary rules"
       loop: "{{ v9_cleanup.results }}"
-      loop_control: {label: "{{ item.item}"}
+      loop_control: {label: "{{ item.item }}"}
       when: item.stdout is defined
