@@ -41,7 +41,7 @@
   ansible.builtin.command: "sing-box check -c {{ singbox_dir }}/config.json"
   changed_when: false
 
-- name: ufw — leg B only from the IPs of the entries
+- name: UFW — leg B only from the IPs of the entries
   community.general.ufw:
     rule: allow
     direction: in
@@ -53,7 +53,7 @@
   no_log: true
   when: not cascade_dryrun
 
-- name: ufw — SSH only from the IPs of the entries
+- name: UFW — SSH only from the IPs of the entries
   community.general.ufw:
     rule: allow
     direction: in
@@ -67,7 +67,7 @@
 
 # After an entry is replaced, the allow rules of its former IP stay behind: drop every rule of ours whose source is
 # no longer an entry. The helper never prints rule text — addresses are secrets.
-- name: ufw — drop the rules of former entries (sources that are no longer entries)
+- name: UFW — drop the rules of former entries (sources that are no longer entries)
   ansible.builtin.command:
     argv: "{{ ['pb-ufw-prune', '--field', 'source', '--comment', 'pb (cascade leg B|ssh via entry)', '--keep']
            + (cascade_entry_ip.values() | list) }}"
@@ -76,7 +76,7 @@
   when: not cascade_dryrun
   no_log: true
 
-- name: ufw — remove the general SSH access (the exit is reachable only through the entries)
+- name: UFW — remove the general SSH access (the exit is reachable only through the entries)
   community.general.ufw:
     rule: allow
     name: OpenSSH

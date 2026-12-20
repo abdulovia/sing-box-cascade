@@ -13,11 +13,11 @@ import base64
 import json
 import os
 import socket
-import ssl
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 SRV = "/etc/sing-box/config.json"
 MUX = {"enabled": True, "protocol": "yamux", "padding": True, "max_connections": 2}
@@ -101,7 +101,7 @@ def probe(mode: str, user: dict, inb: dict, port: int) -> bool:
 
 
 def main() -> int:
-    srv = json.load(open(SRV))
+    srv = json.loads(Path(SRV).read_text())
     inb = next(i for i in srv["inbounds"] if i["type"] == "vless" and i.get("tls", {}).get("reality", {}).get("enabled"))
     print("selftest: Reality → 127.0.0.1:<%s>, target %s" % (inb["tag"], inb["tls"]["reality"]["handshake"]["server"]))
     modes = []

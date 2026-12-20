@@ -96,14 +96,14 @@
   ansible.builtin.meta: flush_handlers
   when: not cascade_dryrun
 
-- name: brew — directory of the sing-box config
+- name: Brew — directory of the sing-box config
   ansible.builtin.file:
     path: "{{ client_brew_etc }}"
     state: directory
     mode: "0755"
   when: not cascade_dryrun and ansible_facts['pkg_mgr'] | default('') in ['brew', 'homebrew']
 
-- name: brew — is there a former config (not our symlink)
+- name: Brew — is there a former config (not our symlink)
   ansible.builtin.stat:
     path: "{{ client_brew_etc }}/config.json"
     follow: false
@@ -121,7 +121,7 @@
   when: not cascade_dryrun and ansible_facts['pkg_mgr'] | default('') in ['brew', 'homebrew']
         and brew_config.stat.exists and not brew_config.stat.islnk
 
-- name: brew config of sing-box → a symlink to the profile
+- name: Brew config of sing-box → a symlink to the profile
   ansible.builtin.file:
     src: "{{ client_dir }}/mac.json"
     dest: "{{ client_brew_etc }}/config.json"

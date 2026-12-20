@@ -8,15 +8,17 @@ import json
 import os
 import string
 import sys
+from pathlib import Path
 
 path = os.environ["FAKE_KC_FILE"]
-db = json.load(open(path)) if os.path.exists(path) else {}
+raw = Path(path).read_text() if os.path.exists(path) else ""
+db = json.loads(raw) if raw.strip() else {}        # a missing or an empty file is an empty Keychain
 args = sys.argv[1:]
 PRINTABLE = set(string.printable) - set("\x0b\x0c")
 
 
 def save():
-    json.dump(db, open(path, "w"))
+    Path(path).write_text(json.dumps(db))
 
 
 def opt(name):

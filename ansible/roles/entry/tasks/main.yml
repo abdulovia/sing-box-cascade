@@ -116,7 +116,7 @@
     state: started
   when: not cascade_dryrun
 
-- name: ufw — leg A (Reality TCP, Hysteria2 UDP, WireGuard UDP)
+- name: UFW — leg A (Reality TCP, Hysteria2 UDP, WireGuard UDP)
   community.general.ufw:
     rule: allow
     direction: in
@@ -132,7 +132,7 @@
 
 # After a port rotation the former ALLOW rules stay open (a new value is a new rule): drop the leg A rules whose
 # port is no longer current. The helper never prints rule text — ports are secrets.
-- name: "ufw — drop the former leg A rules (after a port rotation)"
+- name: "UFW — drop the former leg A rules (after a port rotation)"
   ansible.builtin.command:
     argv: "{{ ['pb-ufw-prune', '--field', 'port', '--comment', 'pb cascade leg A', '--keep']
            + [cascade_kv['entries/' ~ pb_alias ~ '/port_reality'],

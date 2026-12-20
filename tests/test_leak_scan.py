@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO / "ansible" / "scripts"))
 import leak_scan as ls  # noqa: E402
 
 SECRET = "9f2c7a1e-0000-4000-8000-000000deadbe"
+# A fake key body: the scanner must recognise a PEM even when the header is missing.
 PEM = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VuBCIEIKZfY4n" + "x" * 20 + "\n-----END PRIVATE KEY-----\n"  # gitleaks:allow
 PEM_BODY = "MC4CAQAwBQYDK2VuBCIEIKZfY4n" + "x" * 20
 GIT_ENV = {"GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.com",
@@ -119,7 +120,7 @@ class TreeTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("LEAK deny   notes.md:1:11-23  [deny-list #1]", out)      # content: place only
         self.assertIn("LEAK deny   entry-examplehoster.md  [deny-list #1]", out)  # file name
-        content = next(l for l in out.splitlines() if "notes.md" in l)
+        content = next(line for line in out.splitlines() if "notes.md" in line)
         self.assertNotIn("examplehoster", content.lower())                   # the content hit never shows the term
 
     def test_clean_tree_exits_zero(self):
