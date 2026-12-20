@@ -13,12 +13,21 @@
 
 # The cascade: a censored network → RU entry → exit abroad. Secrets are in pb kv, not in the repository.
 # Tags: install (packages, sing-box) · config (configs) · client (the profile of this Mac) · verify · secrets
+#
+# The server plays gather facts as a task that carries the tags of the play, and cascade_facts carries them too
+# (instead of `always`): the implicit gathering ignores --tags, and a run with `--tags client` would otherwise open
+# ssh to every server before the client play starts. The client profile must be renderable while an entry is down.
 
 - name: Entry (VPS inside the censored network)
   hosts: entry
   become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Facts of the server
+      ansible.builtin.setup:
+      tags: &entry_tags [secrets, install, config, entry]
   roles:
-    - {role: cascade_facts, tags: always}
+    - {role: cascade_facts, tags: *entry_tags}
     - {role: common, tags: install}
     - {role: singbox, tags: install}
     - {role: entry, tags: [config, entry]}
@@ -26,8 +35,13 @@
 - name: Exit (VPS abroad)
   hosts: exit
   become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Facts of the server
+      ansible.builtin.setup:
+      tags: &exit_tags [secrets, install, config, exit]
   roles:
-    - {role: cascade_facts, tags: always}
+    - {role: cascade_facts, tags: *exit_tags}
     - {role: common, tags: install}
     - {role: singbox, tags: install}
     - {role: exit, tags: [config, exit]}
@@ -35,18 +49,23 @@
 - name: Client (Mac)
   hosts: local
   roles:
-    - {role: cascade_facts, tags: always}
+    - {role: cascade_facts, tags: [secrets, client]}
     - {role: client, tags: client}
 
 - name: Checks on the entries
   hosts: entry
   become: true
+  gather_facts: false
+  pre_tasks:
+    - name: Facts of the server
+      ansible.builtin.setup:
+      tags: &entry_check_tags [secrets, verify]
   roles:
-    - {role: cascade_facts, tags: always}
+    - {role: cascade_facts, tags: *entry_check_tags}
     - {role: verify_remote, tags: verify}
 
 - name: Checks on the Mac
   hosts: local
   roles:
-    - {role: cascade_facts, tags: always}
+    - {role: cascade_facts, tags: [secrets, verify]}
     - {role: verify, tags: verify}
