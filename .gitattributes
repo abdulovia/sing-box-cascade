@@ -1,0 +1,5 @@
+# Text files: LF everywhere, regardless of the platform.
+* text=auto eol=lf
+# Scripts without an extension must keep the LF of their shebang line.
+bin/* text eol=lf
+tests/fakes/* text eol=lf

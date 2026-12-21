@@ -31,12 +31,18 @@ help: Makefile
 test:
 	python3 -m unittest discover -s tests
 
-## lint        — ruff, shellcheck, yamllint, ansible-lint
+## lint        — ruff, shellcheck, yamllint, ansible-lint, actionlint
+# ansible-lint brings its own ansible-core, which does not see collections bundled with another install: the two
+# collections of the kit are kept for it under .cache/ (git-ignored) and used by the lint only.
+LINT_COLLECTIONS := $(abspath .cache/collections)
 lint:
 	ruff check .
 	shellcheck ansible/scripts/render_check.sh ansible/scripts/ufw-prune.sh install.sh bin/pb-askpass
 	yamllint -c .yamllint ansible examples
-	ansible-lint ansible
+	ansible-galaxy collection list -p $(LINT_COLLECTIONS) 2>/dev/null | grep -q '^community\.general' || \
+	  ansible-galaxy collection install -r ansible/requirements.yml -p $(LINT_COLLECTIONS)
+	ANSIBLE_COLLECTIONS_PATH=$(LINT_COLLECTIONS) ansible-lint ansible
+	actionlint
 
 ## leak-scan   — no cascade secret, server address or deny-listed term in the tree and in the whole git history
 leak-scan:

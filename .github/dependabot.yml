@@ -1,0 +1,15 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+  - package-ecosystem: pip
+    directory: "/"
+    schedule:
+      interval: monthly
+    allow:
+      - dependency-name: "ansible-core"
+      - dependency-name: "ansible-lint"
+      - dependency-name: "ruff"
+      - dependency-name: "yamllint"

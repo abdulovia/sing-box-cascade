@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: [main, bootstrap]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# What runs here needs no secret. The scan against the real cascade secrets and the personal deny list
+# (`make leak-scan`, the pre-push hook) is local to the machine that owns them.
+jobs:
+  lint:
+    name: Lint and scan the history
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0          # the secret scanners go through the whole history
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements-dev.txt
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          brew install -q shellcheck actionlint gitleaks trufflehog
+      - name: make lint
+        run: make lint
+      - name: gitleaks — the whole history
+        run: gitleaks git . --redact --no-banner --exit-code 1 .
+      - name: trufflehog — the whole history, verified findings only
+        run: trufflehog git file://. --results=verified --redact
+      - name: leak scan — keys and addresses in the tree (no real secrets here)
+        run: python3 ansible/scripts/leak_scan.py . --no-pb
+
+  test:
+    name: Unit tests
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: "3.9"       # the oldest version the scripts support
+          - os: ubuntu-latest
+            python: "3.12"
+          - os: macos-latest
+            python: "3.12"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: make test
+        run: make test
+
+  render:
+    name: Render the configs and run the chain test (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements-dev.txt
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          brew install -q sing-box
+          ansible-galaxy collection install -r ansible/requirements.yml
+          echo "$PWD/bin" >> "$GITHUB_PATH"      # pb, for the playbook
+      - name: make check
+        run: make check
+      - name: make chain-test
+        run: make chain-test
