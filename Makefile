@@ -70,7 +70,8 @@ entry:
 exit:
 	$(PLAYBOOK) -l exit
 
-## client      — the sing-box profile of this Mac + share links and WireGuard configs into ~/.config/pb/clients
+## client      — the sing-box profile of this Mac + share links and WireGuard configs into ~/.config/pb/clients;
+##               stays on this Mac (no connection to the servers), so it works while an entry is down
 client:
 	$(PLAYBOOK) --tags client
 
