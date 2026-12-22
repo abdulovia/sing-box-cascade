@@ -38,7 +38,7 @@ jobs:
       - name: gitleaks — the whole history
         run: gitleaks git . --redact --no-banner --exit-code 1 .
       - name: trufflehog — the whole history, verified findings only
-        run: trufflehog git file://. --results=verified --redact
+        run: trufflehog git file://. --results=verified
       - name: leak scan — keys and addresses in the tree (no real secrets here)
         run: python3 ansible/scripts/leak_scan.py . --no-pb
 
