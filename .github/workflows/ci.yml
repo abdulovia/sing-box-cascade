@@ -36,7 +36,7 @@ jobs:
       - name: make lint
         run: make lint
       - name: gitleaks — the whole history
-        run: gitleaks git . --redact --no-banner --exit-code 1 .
+        run: gitleaks git --redact --no-banner --exit-code 1 .
       - name: trufflehog — the whole history, verified findings only
         run: trufflehog git file://. --results=verified
       - name: leak scan — keys and addresses in the tree (no real secrets here)
@@ -68,6 +68,11 @@ jobs:
     name: Render the configs and run the chain test (macOS)
     runs-on: macos-latest
     timeout-minutes: 25
+    env:
+      # The dry run goes through the fake Keychain of the tests, the same way as on a machine without one: no
+      # dependency on the state of the runner's login keychain.
+      PB_SECURITY_BIN: ${{ github.workspace }}/tests/fakes/security
+      FAKE_KC_FILE: /tmp/pb-fake-keychain.json
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
