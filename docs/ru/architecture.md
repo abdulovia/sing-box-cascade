@@ -199,10 +199,11 @@ inventory/servers.example.json  # форма pb-индекса (только н�
 | `make check` | рендерит все шаблоны sing-box локально (одноразовые секреты сухого прогона) и запускает `sing-box check` |
 | `make chain-test` | вся цепочка локальными процессами: клиент → 2 входа → выход, с настоящим агентом |
 | `make secrets` | создаёт недостающие секреты каскада в pb kv |
+| `make secrets-rotate` | заменяет разом все секреты каскада (старые серверы потеряны или сданы) |
 | `make entry` / `make exit` | настраивает входы / выход (плейбук с `-l entry` / `-l exit`) |
 | `make client` | рендерит профиль Mac, ссылки для подключения, конфиги WireGuard, QR-коды, агента |
 | `make client-start` / `make client-stop` / `make client-reload` | запуск / остановка / перезапуск клиента на Mac (brew services) |
-| `make agent-status` / `make agent-select` | состояние агента; ручной выбор `reality`/`hy2` |
+| `make agent-status` / `make agent-select` / `make agent-stop` | состояние агента; ручной выбор `reality`/`hy2`; выгрузить до следующего `make client` |
 | `make agent-errors` | поток ошибок клиента с подменёнными адресами и портами |
 | `make soak-report` | сводка журнала soak-наблюдения: время по ногам, ошибки, события DOWN/UP |
 | `make verify` | проверки V1–V6 и V10 (docs/verification.md) |
