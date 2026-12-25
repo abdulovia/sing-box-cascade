@@ -18,7 +18,7 @@
 или новее (`doctor` проверяет версию; `SSH_ASKPASS_REQUIRE` требует 8.4).
 
 ```sh
-git clone https://github.com/OWNER/sing-box-cascade
+git clone https://github.com/abdulovia/sing-box-cascade
 cd sing-box-cascade
 ./install.sh                      # или: ln -s "$PWD/bin/pb" /usr/local/bin/pb
 pb init                           # проверяет окружение, подключает ssh, создаёт индекс

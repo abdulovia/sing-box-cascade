@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
   - name: Security problem
-    url: https://github.com/OWNER/sing-box-cascade/security/advisories/new
+    url: https://github.com/abdulovia/sing-box-cascade/security/advisories/new
     about: A way to leak a secret, an address or a port — report it privately, never in a public issue (SECURITY.md).
   - name: Question about a decision
-    url: https://github.com/OWNER/sing-box-cascade/tree/main/docs/decisions
+    url: https://github.com/abdulovia/sing-box-cascade/tree/main/docs/decisions
     about: The reasoning behind the design is in the ADRs; open an issue to question one of them.

@@ -56,7 +56,7 @@
 ## Попробовать без серверов
 
 ```bash
-git clone https://github.com/OWNER/sing-box-cascade && cd sing-box-cascade
+git clone https://github.com/abdulovia/sing-box-cascade && cd sing-box-cascade
 python3 -m pip install -r requirements-dev.txt
 ansible-galaxy collection install -r ansible/requirements.yml
 brew install sing-box                      # или положите релиз sing-box в PATH
@@ -129,7 +129,8 @@ Makefile                                    `make help` выводит спис�
 
 ## Состояние и ограничения
 
-- `0.x`: в ежедневном использовании, один разработчик, небольшая поверхность. До `1.0` интерфейсы могут
+- `0.x`: один разработчик, небольшая поверхность. Кит разворачивался целиком и работал в реальном использовании,
+  но сейчас он нигде не запущен — отчёты о новых развёртываниях особенно ценны. До `1.0` интерфейсы могут
   меняться.
 - Управляющая машина — Mac: `pb` построен на связке ключей macOS. Серверы — Ubuntu/Debian. Бэкенд для Secret
   Service в Linux пока не сделан.

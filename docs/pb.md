@@ -19,7 +19,7 @@ Requirements: macOS with `/usr/bin/security` (the Keychain), `python3` (standard
 or newer (`doctor` checks the version; `SSH_ASKPASS_REQUIRE` needs 8.4).
 
 ```sh
-git clone https://github.com/OWNER/sing-box-cascade
+git clone https://github.com/abdulovia/sing-box-cascade
 cd sing-box-cascade
 ./install.sh                      # or: ln -s "$PWD/bin/pb" /usr/local/bin/pb
 pb init                           # checks the environment, wires ssh, creates the index
