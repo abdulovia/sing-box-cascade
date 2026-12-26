@@ -20,8 +20,9 @@ ANSIBLE_EXTRA ?=
 CASCADE_OPT = $(shell test -f '$(CASCADE_VARS)' && printf -- '-e @%s' '$(CASCADE_VARS)')
 PLAYBOOK = ansible-playbook ansible/site.yml -i '$(ANSIBLE_INVENTORY)' $(CASCADE_OPT) $(ANSIBLE_EXTRA)
 
-.PHONY: help test lint leak-scan check chain-test secrets entry exit client client-start client-stop client-reload \
-	agent-status agent-select agent-errors soak-report verify verify-failover verify-hy2 verify-wg hooks
+.PHONY: help test lint leak-scan check chain-test secrets secrets-rotate entry exit client client-start client-stop \
+	client-reload agent-status agent-select agent-stop agent-errors soak-report verify verify-failover verify-hy2 \
+	verify-wg hooks
 
 ## help — the list of targets
 help: Makefile
@@ -62,6 +63,12 @@ chain-test:
 secrets:
 	$(PLAYBOOK) --tags secrets
 
+## secrets-rotate — replace every cascade secret in pb kv with a new value: after the old servers were lost or given
+##                  back (their disks held all of it) or could have been read by someone else; then the deploy targets
+##                  again and a re-import on the phone — docs/deploy.md, "The servers are gone"
+secrets-rotate:
+	$(PLAYBOOK) --tags secrets -e cascade_rotate=true
+
 ## entry       — buy the VPS, `pb add <alias> …`, then this target
 entry:
 	$(PLAYBOOK) -l entry
@@ -88,6 +95,11 @@ client-reload:
 ## agent-status / agent-select — the leg A agent: selector choices, state of the entries; choose reality|hy2 by hand
 agent-status:
 	PB_AGENT_CONFIG="$(CLIENT_DIR)/agent.json" python3 bin/cascade-agent status
+
+## agent-stop  — unload the leg A agent until the next `make client` (while there are no servers, it would keep
+##               probing the old addresses). The label repeats client_agent_label in ansible/group_vars/all.yml
+agent-stop:
+	launchctl bootout gui/$$(id -u)/dev.patchbay.cascade-agent 2>/dev/null || true
 
 agent-select:
 	PB_AGENT_CONFIG="$(CLIENT_DIR)/agent.json" python3 bin/cascade-agent select $(SELECT)

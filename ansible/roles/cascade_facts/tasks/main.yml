@@ -1,6 +1,7 @@
 ---
 # Cascade facts. Role of the host → create the missing secrets (pb kv) → load them and the IP addresses (no_log).
-# Nothing secret is printed; IP addresses never reach the output.
+# Nothing secret is printed; IP addresses never reach the output. `cascade_rotate: true` (make secrets-rotate)
+# replaces every secret instead of creating the missing ones.
 #
 # Result — facts for the templates:
 #   cascade_kv        {path in pb kv: value}  — all secrets cascade/*
@@ -71,14 +72,25 @@
       {%- endfor -%}
       {{ out | to_json }}
 
-- name: Cascade secrets — create the missing ones (pb kv, idempotent)
+- name: Rotation runs alone (`--tags secrets`) — the role repeats in every play and would rotate the same keys again
+  ansible.builtin.assert:
+    that: not cascade_rotate | default(false) | bool or ansible_run_tags | difference(['secrets']) | length == 0
+    fail_msg: "make secrets-rotate runs with --tags secrets only; make exit, make entry and make client follow as their own targets"
+  run_once: true
+  delegate_to: localhost
+  connection: local
+  become: false
+  tags: secrets
+
+- name: "Cascade secrets — create the missing ones (pb kv, idempotent; cascade_rotate: replace every one)"
   ansible.builtin.command:
     argv: "{{ ['python3', playbook_dir ~ '/scripts/gen_secret.py', '--type', item.type,
-               '--prefix', 'cascade/' ~ item.prefix] + (['--cn', item.cn] if item.cn is defined else []) }}"
+               '--prefix', 'cascade/' ~ item.prefix] + (['--cn', item.cn] if item.cn is defined else [])
+               + (['--force'] if cascade_rotate | default(false) | bool else []) }}"
   loop: "{{ cascade_secret_specs_all }}"
   loop_control: {label: "cascade/{{ item.prefix }}"}
   register: cascade_gen
-  changed_when: "'created' in cascade_gen.stdout"
+  changed_when: cascade_gen.stdout is search('created|rotated')
   run_once: true
   delegate_to: localhost
   connection: local

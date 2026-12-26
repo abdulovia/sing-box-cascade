@@ -111,7 +111,8 @@ brew services start sing-box     # first deployment; afterwards: make client-rel
 ```
 
 - `make secrets` generates everything missing in pb kv (`created`/`exists` per key). Idempotent —
-  re-run any time.
+  re-run any time. To replace every key at once — after the old servers were lost or given back —
+  there is `make secrets-rotate` (second runbook below).
 - `make exit` before `make entry`: the entries dial the exit with mux, which the exit's inbounds
   must accept — the exit enables mux, so it has to exist first. The exit role also closes its
   firewall down to "only from the IPs of the entries", after which the entries can reach it and
@@ -162,8 +163,8 @@ just moving the aliases back.
 
    `pb mv` moves the Keychain fields, the password file and the jump references. `pb add` under the
    freed canonical alias fails while the alias still exists — hence the `mv` first. Rotation of the
-   cascade secrets is needed only if the old VPS could have been compromised
-   (`gen_secret.py --force` per prefix, then the usual targets).
+   cascade secrets is needed only if the old VPS could have been compromised: `make secrets-rotate`
+   instead of `make secrets` in step 4 — every link, QR code and WireGuard config changes.
 
 2. Forget the old servers' SSH keys and close idle Ansible sessions — both are bound to the
    `pb-<alias>` names: `accept-new` would refuse the changed host key of the new VPS, and a live
@@ -206,6 +207,41 @@ changed.
 the current entry IPs, so point its jump at the surviving entry first — `pb set exit-1 jump
 entry-b` — then `make exit` (it adds the new entry's IP to the allow rules and prunes the rules of
 sources that are no longer entries), then `pb set exit-1 jump entry-a` back.
+
+## Runbook: the servers are gone — start over
+
+Given back, destroyed or lost without a replacement: nothing of the old servers can be rolled back.
+Every cascade secret — keys, UUIDs, passwords, ports — was on disks you no longer control, so all of
+it is replaced; and what is left on the Mac still points at addresses that are no longer yours.
+
+1. Stop what still dials the former servers: the client profile, and the leg A agent, which keeps
+   probing the old entries every few minutes.
+
+   ```sh
+   make client-stop && make agent-stop
+   ```
+
+2. Remove the old servers from pb and forget their SSH keys. Both are bound to the `pb-<alias>`
+   names: the next server under the same name would be refused as "host key changed".
+
+   ```sh
+   pb rm -y exit-1 && pb rm -y entry-a && pb rm -y entry-b     # the exit first
+   ssh-keygen -R pb-entry-a -f ~/.config/pb/known_hosts        # for every former alias
+   ```
+
+3. Buy and register the new servers as for a first deployment (steps 1–2) and pre-check the exit
+   (step 3), then — instead of `make secrets` — replace every cascade secret:
+
+   ```sh
+   make secrets-rotate
+   ```
+
+   It rewrites in pb kv every secret of the current topology and nothing else; the old values are
+   gone from the Mac as well. The keys of the optional egress (`exit/warp_*`, `exit/isp_*`) belong
+   to your accounts, not to the servers, and stay.
+
+4. Deploy as for a first deployment (steps 4–5) and verify. Every share link, QR code and WireGuard
+   config has changed — new addresses, ports and keys: import them again on the phone.
 
 ## Lessons from real deployments
 

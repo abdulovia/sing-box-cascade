@@ -197,10 +197,11 @@ inventory/servers.example.json  # shape of the pb index (non-secret fields only)
 | `make check` | render all sing-box templates locally (one-time dry-run secrets) and run `sing-box check` |
 | `make chain-test` | the whole chain as local processes: client → 2 entries → exit, with the real agent |
 | `make secrets` | create the missing cascade secrets in pb kv |
+| `make secrets-rotate` | replace every cascade secret at once (the old servers lost or given back) |
 | `make entry` / `make exit` | configure the entries / the exit (the playbook with `-l entry` / `-l exit`) |
 | `make client` | render the Mac profile, share links, WireGuard configs, QR codes, the agent |
 | `make client-start` / `make client-stop` / `make client-reload` | start / stop / restart the Mac client (brew services) |
-| `make agent-status` / `make agent-select` | the agent's state; choose `reality`/`hy2` by hand |
+| `make agent-status` / `make agent-select` / `make agent-stop` | the agent's state; choose `reality`/`hy2` by hand; unload it until the next `make client` |
 | `make agent-errors` | the client's error stream with addresses and ports replaced |
 | `make soak-report` | summary of the soak log: time per leg, errors, DOWN/UP events |
 | `make verify` | checks V1–V6 and V10 ([docs/verification.md](verification.md)) |

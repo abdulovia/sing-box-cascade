@@ -94,6 +94,7 @@ screenshots.
 | UDP is cut or throttled | Hysteria2 errors; WireGuard works only inside the country | Reality with mux stays the primary on the desktop client; the phone falls back to Reality+Vision — [censorship-notes.md](censorship-notes.md) |
 | The exit IP is flagged by AI services | Verifications and CAPTCHAs on the exit region | Phase 3 egress: WARP first, then an ISP proxy; or a provider with native addresses — [architecture.md](architecture.md) |
 | A cascade key, password, or port is compromised | It appeared in output, a transcript, or a repository | `gen_secret.py --force` for the prefix, then redeploy; ports rotate the same way — [deploy.md](deploy.md) |
+| The servers are lost or given back with the secrets on their disks | The addresses answer with a foreign SSH host key, or not at all | `make secrets-rotate` replaces every secret at once; the client stops dialling the old addresses — [deploy.md](deploy.md) |
 
 ## What remains unprotected
 

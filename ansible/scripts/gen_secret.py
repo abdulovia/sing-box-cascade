@@ -3,8 +3,9 @@
 
     gen_secret.py --type TYPE --prefix cascade/entries/<alias>/reality [--cn NAME] [--force]
 
-Nothing secret is printed. Output: "created <path>" / "exists <path>". The secret specs are cascade_*_secret_specs in
-ansible/group_vars/all.yml — Ansible runs this command itself (`make secrets`). --force rotates an existing secret.
+Nothing secret is printed. Output: "created <path>" / "rotated <path>" / "exists <path>". The secret specs are
+cascade_*_secret_specs in ansible/group_vars/all.yml — Ansible runs this command itself (`make secrets`, every key at
+once with `make secrets-rotate`). --force rotates an existing secret.
 Types:
   uuid          UUID4                                        → <prefix>
   reality       an X25519 pair (sing-box generate)           → <prefix>_private_key, <prefix>_public_key
@@ -36,12 +37,16 @@ def has(path: str) -> bool:
 
 
 def ensure(path: str, value: str, force: bool) -> str:
-    if has(path) and not force:
-        return f"exists {path}"
+    if has(path):
+        if not force:
+            return f"exists {path}"
+        status = "rotated"
+    else:
+        status = "created"
     r = pb("kv", "set", path, value=value)
     if r.returncode != 0:
         sys.exit(f"gen_secret: pb kv set {path}: {r.stderr.strip()}")
-    return f"created {path}"
+    return f"{status} {path}"
 
 
 def gen_keypair(kind: str) -> tuple[str, str]:
