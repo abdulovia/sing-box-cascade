@@ -8,8 +8,12 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
-    allow:
+    # ansible-core is left out on purpose: its floor (>= 2.14) is the compatibility claim of the kit, not a
+    # version to raise — ansible-lint brings the newer core it needs. Without this, Dependabot proposes to
+    # raise the floor every time ansible-lint needs a newer one.
+    ignore:
       - dependency-name: "ansible-core"
+    allow:
       - dependency-name: "ansible-lint"
       - dependency-name: "ruff"
       - dependency-name: "yamllint"

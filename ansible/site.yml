@@ -17,6 +17,9 @@
 # The server plays gather facts as a task that carries the tags of the play, and cascade_facts carries them too
 # (instead of `always`): the implicit gathering ignores --tags, and a run with `--tags client` would otherwise open
 # ssh to every server before the client play starts. The client profile must be renderable while an entry is down.
+#
+# The dry run (singbox_dryrun: true, `make check`) gathers no facts at all: the rendered configs use none of the
+# machine they are rendered on, and on a fresh macOS runner the gathering takes over a minute per play.
 
 - name: Entry (VPS inside the censored network)
   hosts: entry
@@ -25,6 +28,7 @@
   pre_tasks:
     - name: Facts of the server
       ansible.builtin.setup:
+      when: not (singbox_dryrun | default(false) | bool)
       tags: &entry_tags [secrets, install, config, entry]
   roles:
     - {role: cascade_facts, tags: *entry_tags}
@@ -39,6 +43,7 @@
   pre_tasks:
     - name: Facts of the server
       ansible.builtin.setup:
+      when: not (singbox_dryrun | default(false) | bool)
       tags: &exit_tags [secrets, install, config, exit]
   roles:
     - {role: cascade_facts, tags: *exit_tags}
@@ -48,6 +53,7 @@
 
 - name: Client (Mac)
   hosts: local
+  gather_facts: "{{ 'false' if (singbox_dryrun | default(false) | bool) else 'true' }}"
   roles:
     - {role: cascade_facts, tags: [secrets, client]}
     - {role: client, tags: client}
@@ -59,6 +65,7 @@
   pre_tasks:
     - name: Facts of the server
       ansible.builtin.setup:
+      when: not (singbox_dryrun | default(false) | bool)
       tags: &entry_check_tags [secrets, verify]
   roles:
     - {role: cascade_facts, tags: *entry_check_tags}
@@ -66,6 +73,7 @@
 
 - name: Checks on the Mac
   hosts: local
+  gather_facts: "{{ 'false' if (singbox_dryrun | default(false) | bool) else 'true' }}"
   roles:
     - {role: cascade_facts, tags: [secrets, verify]}
     - {role: verify, tags: verify}
