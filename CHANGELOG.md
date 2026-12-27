@@ -27,6 +27,8 @@ First public release.
 - `ansible/scripts/leak_scan.py` — compares a working tree and the whole git history with the secrets of pb, every
   secret field of every server and a personal deny list.
 - `pb-ufw-prune` — housekeeping of the kit's own ufw rules after a port rotation or an entry replacement.
+- `make secrets-rotate` — every cascade secret replaced at once, for the case when the old servers are lost or
+  given back; a runbook for starting over; `make agent-stop`.
 - Documentation in English and Russian: `docs/`, `docs/ru/`, ADRs in `docs/decisions/`.
 - CI (lint, tests on Linux and macOS, render check and chain test, gitleaks over the history), pre-commit hooks,
   `install.sh`.
@@ -45,5 +47,5 @@ First public release.
 - `make client` stays on the Mac: a client-only run no longer opens ssh to the servers, so the profile can
   be rendered while an entry is down.
 
-[Unreleased]: https://github.com/OWNER/sing-box-cascade/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/OWNER/sing-box-cascade/releases/tag/v0.1.0
+[Unreleased]: https://github.com/abdulovia/sing-box-cascade/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/abdulovia/sing-box-cascade/releases/tag/v0.1.0

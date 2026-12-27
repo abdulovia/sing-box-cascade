@@ -56,7 +56,7 @@ Three facts shaped the design (sources and a measurement in [docs/censorship-not
 ## Try it without servers
 
 ```bash
-git clone https://github.com/OWNER/sing-box-cascade && cd sing-box-cascade
+git clone https://github.com/abdulovia/sing-box-cascade && cd sing-box-cascade
 python3 -m pip install -r requirements-dev.txt
 ansible-galaxy collection install -r ansible/requirements.yml
 brew install sing-box                      # or put a release of sing-box onto your PATH
@@ -129,7 +129,9 @@ Makefile                                    `make help` lists the targets
 
 ## Status and limits
 
-- `0.x`: in daily use, one maintainer, small surface. Interfaces may change before `1.0`.
+- `0.x`: one maintainer, small surface. The kit has been deployed end to end and used in real life, but it is
+  not running anywhere at the moment — reports from fresh deployments are especially welcome. Interfaces may
+  change before `1.0`.
 - The controller is a Mac: `pb` is built on the macOS Keychain. Servers are Ubuntu/Debian. A Secret Service
   backend for Linux is not there yet.
 - Facts about blocking age quickly: every such fact in the docs carries a source and a date — re-check before you
