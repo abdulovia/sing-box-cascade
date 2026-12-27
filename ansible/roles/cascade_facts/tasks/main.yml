@@ -145,5 +145,8 @@
   ansible.builtin.fail:
     msg: "no ip: pb add {{ item }} …"
   loop: "{{ cascade_entries + [cascade_exit] }}"
-  when: (exit_ip | length == 0) if item == cascade_exit else (cascade_entry_ip[item] | default('') | length == 0)
+  # No inline `if … else` here: a bare conditional expression is not accepted by ansible-core 2.15.
+  when: >-
+    (item == cascade_exit and exit_ip | length == 0)
+    or (item != cascade_exit and cascade_entry_ip[item] | default('') | length == 0)
   no_log: true
