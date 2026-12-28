@@ -99,8 +99,8 @@ _RU = {
         "не найден {binary} (pb работает на macOS с /usr/bin/security)",
     "\"{alias}\": no ip in the Keychain (pb set {alias} ip)": "«{alias}»: в Keychain нет ip (pb set {alias} ip)",
     "{path}: not a private key (no PRIVATE KEY block)": "{path}: это не приватный ключ (нет блока PRIVATE KEY)",
-    "{path}: the key has a passphrase or is damaged; a passphrase-less key is required":
-        "{path}: ключ с passphrase или повреждён; нужен ключ без passphrase",
+    "{what}: the key has a passphrase or is damaged; a passphrase-less key is required":
+        "{what}: ключ с passphrase или повреждён; нужен ключ без passphrase",
     "\"{alias}\": auth=key, but there is no ssh_key in the Keychain": "«{alias}»: auth=key, но в Keychain нет ssh_key",
     "\"{alias}\": auth=key but there is no ssh_key in the Keychain — Host {host} without a key":
         "«{alias}»: auth=key, но в Keychain нет ssh_key — Host {host} без ключа",
@@ -531,6 +531,20 @@ class Server:
         return get_secret(self.alias, field)
 
 
+def check_key_opens(text: str, what: str) -> None:
+    """The key must open without a passphrase: ssh asks for it at every use, and nobody is there to answer."""
+    fd, name = tempfile.mkstemp()            # 0600, gone before the function returns
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        r = subprocess.run([tool("ssh-keygen"), "-y", "-P", "", "-f", name], capture_output=True, text=True)
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+    if r.returncode != 0:
+        die(t("{what}: the key has a passphrase or is damaged; a passphrase-less key is required", what=what))
+
+
 def read_key_material(path: str) -> str:
     p = Path(path).expanduser()
     try:
@@ -539,9 +553,7 @@ def read_key_material(path: str) -> str:
         die(str(e))
     if "PRIVATE KEY" not in text:
         die(t("{path}: not a private key (no PRIVATE KEY block)", path=p))
-    r = subprocess.run([tool("ssh-keygen"), "-y", "-P", "", "-f", str(p)], capture_output=True, text=True)
-    if r.returncode != 0:
-        die(t("{path}: the key has a passphrase or is damaged; a passphrase-less key is required", path=p))
+    check_key_opens(text, str(p))
     return text.rstrip("\n") + "\n"
 
 
@@ -771,7 +783,9 @@ def cmd_add(args: argparse.Namespace) -> int:
         secrets["ssh_key"] = read_key_material(args.key)
         srv["auth"] = "key"
     elif args.password_stdin:
-        secrets["ssh_pass"] = sys.stdin.read().rstrip("\n")
+        # Piped or redirected input is read as is; at a terminal the password is asked for without echo, so the
+        # documented command works as it stands.
+        secrets["ssh_pass"] = sys.stdin.read().rstrip("\n") if not tty else hidden(t("SSH password: "))
         srv["auth"] = "password"
     elif tty:
         if ask(t("Access method: key (file path) / password"), "key") == "password":
@@ -903,6 +917,8 @@ def cmd_set(args: argparse.Namespace) -> int:
     if field == "ssh_key":
         if "PRIVATE KEY" not in value:
             die(t("ssh_key: not a private key (no PRIVATE KEY block)"))
+        value = value.rstrip("\n") + "\n"      # the way a key file ends for ssh and ssh-keygen, as in `pb add`
+        check_key_opens(value, f"{alias}/ssh_key")
         srv["auth"] = "key"
     set_secret(alias, field, value, srv)
     save_all(index)
@@ -1457,11 +1473,6 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--length", type=int, default=32)
     rp.set_defaults(func=cmd_rotate_pass)
 
-    c = sub.add_parser("connect", help=argparse.SUPPRESS)
-    c.add_argument("--via")
-    c.add_argument("alias")
-    c.set_defaults(func=cmd_connect)
-
     sc = sub.add_parser("ssh-config", help=t("regenerate ~/.ssh/config.d/pb.conf"))
     sc.set_defaults(func=cmd_ssh_config)
 
@@ -1476,16 +1487,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help=t("check the environment and index ↔ Keychain")).set_defaults(func=cmd_doctor)
     sub.add_parser("agent-md", help=t("snippet for AGENTS.md/CLAUDE.md")).set_defaults(func=cmd_agent_md)
+    return p
 
-    ap = sub.add_parser("askpass", help=argparse.SUPPRESS)
-    ap.add_argument("prompt", nargs="?")
-    ap.set_defaults(func=cmd_askpass)
+
+def build_internal_parser(cmd: str) -> argparse.ArgumentParser:
+    """`connect` (the ProxyCommand and the jumps of the generated ssh config) and `askpass` (SSH_ASKPASS) are called
+    by ssh, not by a person: they are parsed outside the parser whose --help a person reads."""
+    p = argparse.ArgumentParser(prog="pb " + cmd)
+    if cmd == "connect":
+        p.add_argument("--via")
+        p.add_argument("alias")
+        p.set_defaults(func=cmd_connect)
+    else:
+        p.add_argument("prompt", nargs="?")
+        p.set_defaults(func=cmd_askpass)
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
+        if argv[:1] in (["connect"], ["askpass"]):
+            args = build_internal_parser(argv[0]).parse_args(argv[1:])
+            rc = args.func(args)
+            return rc if isinstance(rc, int) else 0
         if argv[:1] == ["run"]:
             return cmd_run(argv[1:])
         if argv[:1] == ["kv"]:

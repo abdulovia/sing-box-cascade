@@ -452,6 +452,22 @@ class PbTest(unittest.TestCase):
         r = self.ok("--version")
         self.assertEqual(r.stdout.strip(), "pb " + (REPO / "VERSION").read_text().strip())
 
+    def test_help_hides_the_commands_that_ssh_calls(self):
+        r = self.ok("--help")
+        for internal in ("connect", "askpass", "SUPPRESS"):
+            self.assertNotIn(internal, r.stdout)
+        self.assertEqual(self.pb("connect").returncode, 2)        # the command itself still works, with its own usage
+
+    def test_set_rejects_a_key_with_a_passphrase(self):
+        self.add_web()
+        locked = Path(self.tmp.name) / "locked"
+        subprocess.run(["ssh-keygen", "-t", "ed25519", "-N", "a passphrase", "-q", "-f", str(locked)], check=True)
+        r = self.pb("set", "web", "ssh_key", input=locked.read_text())
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("passphrase", r.stderr)
+        self.assertNotIn("PRIVATE KEY", r.stderr, "the key never comes back in the error")
+        self.ok("set", "web", "ssh_key", input=self.key.read_text())
+
 
 class MessagesTest(unittest.TestCase):
     """The Russian catalogue must cover exactly the messages the code uses, placeholder for placeholder."""
