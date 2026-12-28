@@ -1,0 +1,67 @@
+name: Render and chain test
+
+# `make check` and `make chain-test` take about ten minutes of a macOS runner, and a macOS minute costs ten
+# minutes of the quota: they run when code changes, not on every push — docs and the README do not reach the
+# templates. By hand: workflow_dispatch.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ansible/**
+      - bin/**
+      - tests/**
+      - Makefile
+      - requirements-dev.txt
+      - examples/**
+      - inventory/**
+      - .github/workflows/render.yml
+  pull_request:
+    paths:
+      - ansible/**
+      - bin/**
+      - tests/**
+      - Makefile
+      - requirements-dev.txt
+      - examples/**
+      - inventory/**
+      - .github/workflows/render.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  render:
+    name: Render the configs and run the chain test (macOS)
+    runs-on: macos-latest
+    # A macOS minute costs ten of the quota: `[macos-skip]` in the message of the pushed head commit leaves this
+    # runner out of that push (a Linux-only iteration; the unit tests of ci.yml get the same marker). Pull
+    # requests and manual runs are not affected.
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[macos-skip]')
+    timeout-minutes: 25
+    env:
+      # The dry run goes through the fake Keychain of the tests, the same way as on a machine without one: no
+      # dependency on the state of the runner's login keychain.
+      PB_SECURITY_BIN: ${{ github.workspace }}/tests/fakes/security
+      FAKE_KC_FILE: /tmp/pb-fake-keychain.json
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -q -r requirements-dev.txt
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          brew install -q sing-box
+          ansible-galaxy collection install -r ansible/requirements.yml
+          echo "$PWD/bin" >> "$GITHUB_PATH"      # pb, for the playbook
+      - name: make check
+        run: make check
+      - name: make chain-test
+        run: make chain-test

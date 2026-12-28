@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, bootstrap]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -14,7 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 # What runs here needs no secret. The scan against the real cascade secrets and the personal deny list
-# (`make leak-scan`, the pre-push hook) is local to the machine that owns them.
+# (`make leak-scan`, the pre-push hook) is local to the machine that owns them. The render check and the
+# chain test are a workflow of their own (render.yml): they need a macOS runner for about ten minutes.
 jobs:
   lint:
     name: Lint and scan the history
@@ -28,11 +29,30 @@ jobs:
         with:
           python-version: "3.12"
       - name: Tools
+        env:
+          # The versions the kit is checked with; each archive is verified against the checksums of its release.
+          ACTIONLINT: 1.7.12
+          GITLEAKS: 8.30.1
+          TRUFFLEHOG: 3.100.1
         run: |
           python3 -m venv .venv
           .venv/bin/pip install -q -r requirements-dev.txt
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          brew install -q shellcheck actionlint gitleaks trufflehog
+          tools="$HOME/.local/bin"; mkdir -p "$tools"; cd "$tools"
+          for tool in "rhysd/actionlint actionlint $ACTIONLINT linux_amd64" \
+                      "gitleaks/gitleaks gitleaks $GITLEAKS linux_x64" \
+                      "trufflesecurity/trufflehog trufflehog $TRUFFLEHOG linux_amd64"; do
+            read -r repo name ver arch <<< "$tool"
+            archive="$name"_"$ver"_"$arch".tar.gz
+            sums="$name"_"$ver"_checksums.txt
+            base="https://github.com/$repo/releases/download/v$ver"
+            curl -fsSLO "$base/$sums"
+            curl -fsSLO "$base/$archive"
+            grep " $archive\$" "$sums" | sha256sum -c -
+            tar -xzf "$archive" "$name"
+            rm "$archive" "$sums"
+          done
+          echo "$tools" >> "$GITHUB_PATH"       # (the shellcheck binary comes with the runner image)
       - name: make lint
         run: make lint
       - name: gitleaks — the whole history
@@ -43,19 +63,13 @@ jobs:
         run: python3 ansible/scripts/leak_scan.py . --no-pb
 
   test:
-    name: Unit tests
-    runs-on: ${{ matrix.os }}
+    name: Unit tests (Linux)
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            python: "3.9"       # the oldest version the scripts support
-          - os: ubuntu-latest
-            python: "3.12"
-          - os: macos-latest
-            python: "3.12"
+        python: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
@@ -64,29 +78,29 @@ jobs:
       - name: make test
         run: make test
 
-  render:
-    name: Render the configs and run the chain test (macOS)
+  test-py39:
+    name: Unit tests (Python 3.9, the oldest supported)
+    runs-on: ubuntu-latest
+    container: python:3.9-slim       # the runner images do not carry 3.9 any more
+    timeout-minutes: 10
+    steps:
+      - name: Tools (the tests call git and ssh-keygen; the image has no make, the last step is what `make test` runs)
+        run: apt-get update -qq && apt-get install -y -qq git openssh-client
+      - uses: actions/checkout@v5
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests
+
+  test-macos:
+    name: Unit tests (macOS)
     runs-on: macos-latest
-    timeout-minutes: 25
-    env:
-      # The dry run goes through the fake Keychain of the tests, the same way as on a machine without one: no
-      # dependency on the state of the runner's login keychain.
-      PB_SECURITY_BIN: ${{ github.workspace }}/tests/fakes/security
-      FAKE_KC_FILE: /tmp/pb-fake-keychain.json
+    timeout-minutes: 10
+    # A macOS minute costs ten of the quota: `[macos-skip]` in the message of the pushed head commit leaves the
+    # macOS runner out of that push (a Linux-only iteration). Pull requests and manual runs are not affected.
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[macos-skip]')
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Tools
-        run: |
-          python3 -m venv .venv
-          .venv/bin/pip install -q -r requirements-dev.txt
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-          brew install -q sing-box
-          ansible-galaxy collection install -r ansible/requirements.yml
-          echo "$PWD/bin" >> "$GITHUB_PATH"      # pb, for the playbook
-      - name: make check
-        run: make check
-      - name: make chain-test
-        run: make chain-test
+      - name: make test
+        run: make test
