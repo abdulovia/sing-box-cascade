@@ -95,13 +95,19 @@ class DenyList:
 
 # ---------- what to look for ----------
 
+def cannot(message: str) -> None:
+    """The check itself failed. Its own exit status, so that a caller never mistakes it for "clean"."""
+    print("leak_scan: " + message, file=sys.stderr)
+    sys.exit(2)
+
+
 def run(*argv: str) -> str:
     try:
         r = subprocess.run(argv, capture_output=True, text=True)
     except OSError as e:
-        sys.exit("%s: %s — check not performed" % (argv[0], e.strerror))
+        cannot("%s: %s — check not performed" % (argv[0], e.strerror))
     if r.returncode != 0:
-        sys.exit("%s exited with %d — check not performed" % (argv[0], r.returncode))
+        cannot("%s exited with %d — check not performed" % (argv[0], r.returncode))
     return r.stdout
 
 
@@ -250,9 +256,9 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     root = Path(a.root).expanduser().resolve()
     if not root.is_dir():
-        sys.exit("leak_scan: %s is not a directory" % root)
+        cannot("%s is not a directory — check not performed" % root)
     if a.git and not (root / ".git").exists():
-        sys.exit("leak_scan: %s is not a git repository (--git)" % root)
+        cannot("%s is not a git repository (--git) — check not performed" % root)
 
     needles = {} if a.no_pb else pb_needles(a.prefix)
     deny = DenyList.from_file(Path(a.denylist).expanduser())

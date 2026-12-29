@@ -128,6 +128,15 @@ class TreeTest(unittest.TestCase):
         rc, out = run_main("--no-pb", "--denylist", os.devnull, str(self.root))
         self.assertEqual((rc, "hits: 0" in out, "LEAK" in out), (0, True, False))
 
+    def test_a_check_that_cannot_run_exits_2_neither_0_nor_1(self):
+        for argv in ([str(self.root / "nowhere")],                # not a directory
+                     [str(self.root), "--git"]):                  # not a git repository
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+                ls.main(["--no-pb", "--denylist", os.devnull, *argv])
+            self.assertEqual(stop.exception.code, 2, argv)
+            self.assertIn("check not performed", err.getvalue())
+
 
 class HistoryTest(unittest.TestCase):
     def setUp(self):
