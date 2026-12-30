@@ -1,6 +1,16 @@
 ANSIBLE_CONFIG := $(abspath ansible/ansible.cfg)
 export ANSIBLE_CONFIG
 
+# A venv in the clone (`python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`) is used by every
+# target — nothing to activate. The bin directory of install.sh joins the end of the PATH, so the playbook finds
+# `pb` right after the install, before ~/.local/bin is in the shell's own PATH.
+ifneq (,$(wildcard .venv/bin))
+export PATH := $(abspath .venv/bin):$(PATH)
+endif
+ifneq (,$(wildcard $(HOME)/.local/bin/pb))
+export PATH := $(PATH):$(HOME)/.local/bin
+endif
+
 # SSH by password: for every host Ansible takes the password from pb through a lookup (ansible/group_vars/cascade.yml
 # → ansible_password) and hands it to ssh through its own SSH_ASKPASS; the jump through an entry is made by
 # `pb connect` with its own askpass (bin/pb-askpass). The password is never printed and never reaches argv.
@@ -33,15 +43,16 @@ test:
 	python3 -m unittest discover -s tests
 
 ## lint        — ruff, shellcheck, yamllint, ansible-lint, actionlint
-# ansible-lint brings its own ansible-core, which does not see collections bundled with another install: the two
-# collections of the kit are kept for it under .cache/ (git-ignored) and used by the lint only.
+# ansible-lint may bring its own ansible-core, which does not see collections bundled with another install: the two
+# collections of the kit are kept for it under .cache/ (git-ignored) and used by the lint only. --force: without it
+# ansible-galaxy answers "Nothing to do" as soon as the collections exist in their default location.
 LINT_COLLECTIONS := $(abspath .cache/collections)
 lint:
 	ruff check .
 	shellcheck ansible/scripts/render_check.sh ansible/scripts/ufw-prune.sh install.sh bin/pb-askpass
 	yamllint -c .yamllint ansible examples
-	ansible-galaxy collection list -p $(LINT_COLLECTIONS) 2>/dev/null | grep -q '^community\.general' || \
-	  ansible-galaxy collection install -r ansible/requirements.yml -p $(LINT_COLLECTIONS)
+	test -d $(LINT_COLLECTIONS)/ansible_collections/community/general || \
+	  ansible-galaxy collection install -r ansible/requirements.yml -p $(LINT_COLLECTIONS) --force
 	ANSIBLE_COLLECTIONS_PATH=$(LINT_COLLECTIONS) ansible-lint ansible
 	actionlint
 

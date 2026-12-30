@@ -11,7 +11,12 @@ done
 echo "installed into $PREFIX: pb, pb-askpass, cascade-agent (version $(cat VERSION))"
 case ":$PATH:" in
     *":$PREFIX:"*) ;;
-    *) echo "note: $PREFIX is not in your PATH" ;;
+    *) cat <<EOF
+note: $PREFIX is not in your PATH yet. Add this line to ~/.zshrc and open a new terminal:
+  export PATH="$PREFIX:\$PATH"
+(The make targets of this repository find pb without it.)
+EOF
+    ;;
 esac
 if [ "$(uname)" != "Darwin" ] && [ -z "${PB_SECURITY_BIN:-}" ]; then
     echo "note: pb needs the macOS Keychain (/usr/bin/security); on another system set PB_SECURITY_BIN."

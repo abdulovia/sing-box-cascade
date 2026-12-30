@@ -13,15 +13,20 @@ make check       # render every sing-box config with one-time secrets, then `sin
 make chain-test  # the whole chain on loopback: failover, Reality → Hysteria2 → back, WireGuard, DNS split
 ```
 
-You need Python 3.9+, `ansible-core` ≥ 2.14 with the collections of `ansible/requirements.yml`, and `sing-box`
-on the PATH of your machine. The dry run keeps its one-time secrets in a separate Keychain service; to keep it
-away from the real Keychain altogether, point `PB_SECURITY_BIN` at the fake one the tests use:
+Everything comes from one venv, and every `make` target uses it by itself — nothing to activate. A current
+`ansible-lint` wants Python 3.10 or newer and a current `ansible-core` 3.13 or newer, so make the venv with
+those (`brew install python`); the Python that comes with macOS (3.9) is enough for the dry run, but pip then
+resolves old versions of the tools.
 
 ```bash
-ansible-galaxy collection install -r ansible/requirements.yml
-export PB_SECURITY_BIN="$PWD/tests/fakes/security" FAKE_KC_FILE=/tmp/pb-fake-keychain.json
-make check chain-test
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/ansible-galaxy collection install -r ansible/requirements.yml
+brew install sing-box shellcheck actionlint gitleaks pre-commit   # shellcheck and actionlint: `make lint`
 ```
+
+The dry run keeps its one-time secrets in a throwaway fake Keychain (a file under `/tmp/pb-render`), so `make
+check` and `make chain-test` never touch the login Keychain. To exercise the real `security` binary instead,
+with the separate service `dev.patchbay.pb.dryrun`: `PB_SECURITY_BIN=/usr/bin/security make check`.
 
 `make chain-test` needs about four minutes and Internet access (it fetches a few public pages through the local
 chain). It never touches real servers.
