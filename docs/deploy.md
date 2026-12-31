@@ -11,11 +11,12 @@ the architecture is described in [docs/architecture.md](architecture.md), the ch
 | What | Why |
 |---|---|
 | macOS | `pb` keeps secrets in the Keychain (`/usr/bin/security`) |
-| `pb` installed, `pb init` done | the access broker; `pb init` checks the environment, the ssh config include and creates the index |
+| `pb` installed, `pb init` done | the access broker. `./install.sh` installs `pb`, `pb-askpass` and `cascade-agent` into `~/.local/bin` and runs `pb init`; add that directory to the PATH if it is not there ([docs/pb.md](pb.md)) |
 | `brew install sing-box` | the local client, and `sing-box generate`/`sing-box check` used on the controller |
-| ansible-core ≥ 2.14, plus `ansible-galaxy collection install -r ansible/requirements.yml` | the playbooks; `community.general` (ufw) and `ansible.posix` (sysctl) |
+| ansible-core ≥ 2.15, with `community.general` and `ansible.posix` | the playbooks. All of it comes with the venv of the README: `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`, then `.venv/bin/ansible-galaxy collection install -r ansible/requirements.yml`; every `make` target uses that venv by itself. The dry run is checked with 2.15 and 2.22, deployments ran on 2.22 |
 | OpenSSH client ≥ 8.4 | the Makefile drives password SSH through `SSH_ASKPASS_REQUIRE=force`, supported since 8.4 ([OpenSSH 8.4 release notes](https://www.openssh.com/releasenotes/8.4), 2020) |
-| Xcode command line tools | only for QR codes (`scripts/qrcode.swift`); without them the links and configs are still rendered |
+| Xcode command line tools | only for the QR codes (`ansible/scripts/qrcode.swift`); without them the links and configs are still rendered |
+| `brew install shellcheck actionlint` | only for `make lint` — for contributors |
 
 On a fresh clone, `make test`, `make check` and `make chain-test` must all pass before any real
 server is touched — they exercise everything without servers.
@@ -42,10 +43,16 @@ pb add entry-b --ip <entry-b-ip> --password-stdin --role cascade-entry --tags ca
 pb add exit-1  --ip <exit-ip>   --password-stdin --role cascade-exit --tags cascade   # no --jump yet
 ```
 
+- `--password-stdin` reads the password from piped input; at a terminal it is asked for without echo.
+  Without the flags the same is asked for one by one (`pb add entry-a`); the address is typed with
+  echo — do all of this in your own terminal, never in a chat. `--role`, `--tags`, `--provider` and
+  `--region` are free-form metadata for your own `pb ls`; the kit does not read them.
 - Keys instead of passwords: pass `--key <file>` (a passphrase-less key); that is the default mode
-  (`ssh_password_auth: false`). In password mode, run `pb rotate-pass <alias>` right after `pb add`:
-  it generates a random root password, sets it on the server and keeps it in the Keychain — the
-  password you received from the provider stops working immediately.
+  (`ssh_password_auth: false`). No such key yet: `ssh-keygen -t ed25519 -N '' -C pb -f
+  ~/.ssh/id_ed25519_pb` creates one that is meant for pb only. In password mode, run
+  `pb rotate-pass <alias>` right after `pb add`: it generates a random root password, sets it on
+  the server and keeps it in the Keychain — the password you received from the provider stops
+  working immediately.
 - The exit gets its `--jump` **later** (step 3), so that you can reach it directly for the IP
   pre-check. After `pb set exit-1 jump entry-a`, SSH to the exit goes through the entry, and home
   devices never touch the exit at all.
@@ -107,7 +114,7 @@ make secrets
 make exit
 make entry
 make client
-brew services start sing-box     # first deployment; afterwards: make client-reload
+make client-start                # first deployment; afterwards: make client-reload
 ```
 
 - `make secrets` generates everything missing in pb kv (`created`/`exists` per key). Idempotent —
@@ -116,12 +123,14 @@ brew services start sing-box     # first deployment; afterwards: make client-rel
 - `make exit` before `make entry`: the entries dial the exit with mux, which the exit's inbounds
   must accept — the exit enables mux, so it has to exist first. The exit role also closes its
   firewall down to "only from the IPs of the entries", after which the entries can reach it and
-  nothing else can.
+  nothing else can. **Check the address of every entry once before it** —
+  `pb show entry-a --field ip --reveal`: afterwards the exit accepts SSH only from these addresses,
+  and a mistyped one can be reached again only through the provider's console.
 - `make entry` renders each entry: leg A inbounds, the leg B urltest to the exit, the DNS split,
   the ufw rules.
-- `make client` renders the Mac profile, the share links, the WireGuard configs and the agent, then
-  `brew services start sing-box` (first time) or `make client-reload` (every later change; the
-  restart breaks connections for about a second).
+- `make client` renders the Mac profile, the share links, the WireGuard configs and the agent. Then
+  `make client-start` (first time) or `make client-reload` (every later change; the restart breaks
+  connections for about a second).
 
 Then verify: `make verify` (V1–V6, V10), `make verify-failover` (adds V7, V8 — needs both entries),
 `make verify-hy2` (adds V9), and `make verify-wg` from your home network if the phone will use
@@ -153,7 +162,7 @@ alive until the new ones verify green — your traffic does not depend on pb, an
 just moving the aliases back.
 
 1. Buy the new VPS (same placement rules as step 1). In your own terminal, so IPs and passwords
-   never enter a chat (`pb add` prompts hidden when run without arguments):
+   never enter a chat (`pb add` asks for everything one by one, the password without echo):
 
    ```sh
    pb mv entry-a entry-a-old && pb mv exit-1 exit-1-old
@@ -264,8 +273,8 @@ mechanics when something goes wrong:
 - A Mac client must not set `auto_detect_interface` while another VPN is running — see
   [docs/architecture.md](architecture.md); the profile is a pure mixed proxy on purpose.
 - A dry run (`make check`) must never run the install tags on the Mac: it renders with
-  `singbox_dryrun=true` and `--tags config,client,secrets` only, against a separate dry-run
-  Keychain service.
+  `singbox_dryrun=true` and `--tags config,client,secrets` only, against a throwaway fake Keychain (a
+  file under `/tmp/pb-render`), never against the login Keychain.
 - The ufw module reports `changed` even when ufw answered "Skipping inserting existing rule" and
   inserted nothing (ufw 0.36.2). Anything that blocks by a ufw rule must assert the rule is really
   present — V7 does.

@@ -2,7 +2,7 @@
 
 `bin/pb` is a single-file Python 3 CLI (standard library only) that brokers access to servers. You and your
 tools work with **aliases** (`web`, `exit`, `entry-a`); the corresponding IP addresses, private keys and
-passwords live in the macOS Keychain and never reach stdout, `argv`, the terminal, git, or project files.
+passwords live in the macOS Keychain and never reach stdout, `argv`, git or project files — `pb add` asks for the password without echo; the address is typed with echo.
 
 `pb` is a broker, not a secret printer. The normal path is `pb ssh`, `pb scp`, `pb rsync`, `pb run` — commands
 that *use* a secret without showing it; printing a value (`pb show --reveal`, `pb kv get`) is the exception

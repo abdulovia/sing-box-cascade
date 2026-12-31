@@ -150,9 +150,9 @@ expanded over `cascade_entries`. Types: `uuid`, `reality` and `wg` (X25519 key p
 `sing-box generate`), `short_id`, `ss_password`, `password`, `port` (random 20000–60000),
 `selfsigned` (ECC P-256, 10 years, for Hysteria2). Generation is idempotent — `created`/`exists` —
 and `--force` rotates one secret, after which the affected `make entry`/`make exit`/`make client`
-re-renders the configs. Before any commit — and again before every push, as a hook — `make leak-scan`
-compares the working tree (and the whole git history) against the secret values and the server
-addresses, in memory, without printing them.
+re-renders the configs. Before every push — as a hook, once `make hooks` is installed — `make leak-scan` compares the
+working tree (and the whole git history) against the secret values and the server addresses, in
+memory, without printing them.
 
 The order of `cascade_entries` in your topology file is the priority of leg A.
 

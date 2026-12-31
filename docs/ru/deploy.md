@@ -10,11 +10,12 @@
 | Что | Зачем |
 |---|---|
 | macOS | `pb` хранит секреты в связке ключей (`/usr/bin/security`) |
-| установленный `pb`, выполненный `pb init` | брокер доступа; `pb init` проверяет окружение, include в ssh-конфиге и создаёт индекс |
+| установленный `pb`, выполненный `pb init` | брокер доступа. `./install.sh` ставит `pb`, `pb-askpass` и `cascade-agent` в `~/.local/bin` и запускает `pb init`; добавьте каталог в PATH, если его там нет ([docs/pb.md](pb.md)) |
 | `brew install sing-box` | локальный клиент, а также `sing-box generate`/`sing-box check`, используемые на управляющей машине |
-| ansible-core ≥ 2.14 плюс `ansible-galaxy collection install -r ansible/requirements.yml` | плейбуки; `community.general` (ufw) и `ansible.posix` (sysctl) |
+| ansible-core ≥ 2.15 вместе с `community.general` и `ansible.posix` | плейбуки. Всё это ставится вместе с venv из README: `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`, затем `.venv/bin/ansible-galaxy collection install -r ansible/requirements.yml`; каждая цель `make` берёт этот venv сама. Сухой прогон проверен на 2.15 и 2.22, развёртывания шли на 2.22 |
 | клиент OpenSSH ≥ 8.4 | Makefile ведёт парольный SSH через `SSH_ASKPASS_REQUIRE=force`, поддерживается с версии 8.4 ([замечания к выпуску OpenSSH 8.4](https://www.openssh.com/releasenotes/8.4), 2020) |
-| командные утилиты Xcode | только для QR-кодов (`scripts/qrcode.swift`); без них ссылки и конфиги всё равно рендерятся |
+| командные утилиты Xcode | только для QR-кодов (`ansible/scripts/qrcode.swift`); без них ссылки и конфиги всё равно рендерятся |
+| `brew install shellcheck actionlint` | только для `make lint` — участникам разработки |
 
 На свежем клоне `make test`, `make check` и `make chain-test` должны проходить до того, как будет
 тронут какой-либо настоящий сервер, — они прогоняют всё без серверов.
@@ -40,8 +41,13 @@ pb add entry-b --ip <entry-b-ip> --password-stdin --role cascade-entry --tags ca
 pb add exit-1  --ip <exit-ip>   --password-stdin --role cascade-exit --tags cascade   # пока без --jump
 ```
 
+- `--password-stdin` читает пароль из перенаправленного ввода; в терминале пароль спрашивается без эха.
+  Без флагов всё то же спрашивается по очереди (`pb add entry-a`); адрес вводится с эхом — делайте это
+  только в своём терминале, никогда в чате. `--role`, `--tags`, `--provider` и `--region` — свободные
+  метаданные для вашего же `pb ls`, кит их не читает.
 - Ключи вместо паролей: передайте `--key <file>` (ключ без парольной фразы); это режим по умолчанию
-  (`ssh_password_auth: false`). В парольном режиме сразу после `pb add` выполните
+  (`ssh_password_auth: false`). Такого ключа пока нет: `ssh-keygen -t ed25519 -N '' -C pb -f
+  ~/.ssh/id_ed25519_pb` создаёт ключ только для pb. В парольном режиме сразу после `pb add` выполните
   `pb rotate-pass <alias>`: он генерирует случайный root-пароль, устанавливает его на сервере и
   сохраняет в связке ключей — выданный хостером пароль перестаёт работать немедленно.
 - Свой `--jump` выход получает **позже** (шаг 3), чтобы до него можно было достучаться напрямую для
@@ -106,7 +112,7 @@ make secrets
 make exit
 make entry
 make client
-brew services start sing-box     # первое развёртывание; дальше: make client-reload
+make client-start                # первое развёртывание; дальше: make client-reload
 ```
 
 - `make secrets` генерирует всё недостающее в pb kv (`created`/`exists` по каждому ключу).
@@ -114,12 +120,14 @@ brew services start sing-box     # первое развёртывание; да
   возврата старых серверов — умеет `make secrets-rotate` (раздел «Серверов больше нет» ниже).
 - `make exit` до `make entry`: входы набирают выход с mux, который инбаунды выхода должны принимать,
   — выход включает mux, поэтому должен существовать первым. Роль выхода также закрывает свой файрвол
-  до «только с IP входов», после чего до него достучаются входы и больше никто.
+  до «только с IP входов», после чего до него достучаются входы и больше никто. **Перед ним один раз
+  сверьте адрес каждого входа** — `pb show entry-a --field ip --reveal`: после этого выход принимает SSH
+  только с этих адресов, а с опечаткой добраться до него можно будет только через панель хостера.
 - `make entry` рендерит каждый вход: инбаунды ноги A, urltest ноги B до выхода, разделение DNS,
   правила ufw.
-- `make client` рендерит профиль Mac, ссылки для подключения, конфиги WireGuard и агента, затем
-  `brew services start sing-box` (первый раз) или `make client-reload` (каждое последующее
-  изменение; перезапуск рвёт соединения примерно на секунду).
+- `make client` рендерит профиль Mac, ссылки для подключения, конфиги WireGuard и агента. Затем
+  `make client-start` (первый раз) или `make client-reload` (каждое последующее изменение;
+  перезапуск рвёт соединения примерно на секунду).
 
 Затем проверки: `make verify` (V1–V6, V10), `make verify-failover` (добавляет V7, V8 — нужны оба
 входа), `make verify-hy2` (добавляет V9) и `make verify-wg` из домашней сети, если телефон будет
@@ -151,7 +159,7 @@ brew services start sing-box     # первое развёртывание; да
 вернуть алиасы обратно.
 
 1. Купите новый VPS (правила размещения те же, что в шаге 1). В своём терминале, чтобы IP и пароли
-   никогда не попадали в чат (при запуске без аргументов `pb add` скрывает ввод):
+   никогда не попадали в чат (`pb add` без аргументов спрашивает всё по очереди, пароль — без эха):
 
    ```sh
    pb mv entry-a entry-a-old && pb mv exit-1 exit-1-old
@@ -261,8 +269,9 @@ IP входов, поэтому сначала наведите его jump на
 - Клиент на Mac не должен включать `auto_detect_interface`, пока работает другой VPN, — см.
   [docs/architecture.md](architecture.md); профиль намеренно сделан чистым mixed proxy.
 - Сухой прогон (`make check`) никогда не должен запускать install-теги на Mac: он рендерит с
-  `singbox_dryrun=true` и только с `--tags config,client,secrets`, против отдельного Keychain-сервиса
-  для сухого прогона.
+  `singbox_dryrun=true` и только с `--tags config,client,secrets`, против одноразовой фейковой связки
+  ключей (файл под `/tmp/pb-render`), а не настоящей
+  связки ключей.
 - Модуль ufw сообщает `changed`, даже когда ufw ответил «Skipping inserting existing rule» и ничего
   не вставил (ufw 0.36.2). Всё, что блокирует по правилу ufw, должно проверять, что правило реально
   есть, — V7 это делает.

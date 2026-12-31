@@ -10,7 +10,7 @@ sing-box error lines print `dial tcp <ip>:<port>` of the cascade servers. A log 
 
 ## Decision
 
-Ports are treated as secrets on par with addresses: they are generated per deployment and stored only in `pb kv` (the `cascade` secret specs in `ansible/group_vars/all.yml`), never in the repo. Mask at the source instead of in the reader: the client log is not written to disk (the brew service's stdout goes to /dev/null), the agent reads errors over the Clash API, and the only way to look at them is `make agent-errors` / `cascade-agent errors`, which replace addresses and ports before display. After a leak the named ports are rotated immediately (`ansible/scripts/gen_secret.py --type port --force`) and re-deployed, and `make leak-scan` runs before every commit.
+Ports are treated as secrets on par with addresses: they are generated per deployment and stored only in `pb kv` (the `cascade` secret specs in `ansible/group_vars/all.yml`), never in the repo. Mask at the source instead of in the reader: the client log is not written to disk (the brew service's stdout goes to /dev/null), the agent reads errors over the Clash API, and the only way to look at them is `make agent-errors` / `cascade-agent errors`, which replace addresses and ports before display. After a leak the named ports are rotated immediately (`ansible/scripts/gen_secret.py --type port --force`) and re-deployed, and `make leak-scan` runs before every push, as a hook (gitleaks scans the staged files at every commit).
 
 ## Consequences
 

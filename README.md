@@ -1,5 +1,10 @@
 # sing-box-cascade
 
+[![CI](https://github.com/abdulovia/sing-box-cascade/actions/workflows/ci.yml/badge.svg)](https://github.com/abdulovia/sing-box-cascade/actions/workflows/ci.yml)
+[![Render and chain test](https://github.com/abdulovia/sing-box-cascade/actions/workflows/render.yml/badge.svg)](https://github.com/abdulovia/sing-box-cascade/actions/workflows/render.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![latest release](https://img.shields.io/github/v/release/abdulovia/sing-box-cascade)](https://github.com/abdulovia/sing-box-cascade/releases)
+
 A **two-hop proxy cascade** for censored networks, deployed with Ansible in a few commands — together with `pb`, a
 Keychain-backed **access broker** that lets you and your AI agents work on servers without an IP address or a
 password ever reaching the screen, an argument vector or a log.
@@ -9,7 +14,7 @@ Built for the situation "a home network in one country, services that only accep
 VPS abroad; the exit is never contacted from home. The documentation uses the example geography of a Russian entry
 and a Kazakhstani exit — the kit does not care which countries are yours.
 
-[README на русском](README.ru.md)
+[README на русском](README.ru.md) · Terms such as Reality, mux, leg A and leg B: [docs/architecture.md](docs/architecture.md)
 
 ## How it works
 
@@ -55,15 +60,21 @@ Three facts shaped the design (sources and a measurement in [docs/censorship-not
 
 ## Try it without servers
 
+On a Mac — the controller of the kit is a Mac. Nothing of yours is touched: no server is needed, and the dry run
+keeps its one-time secrets in a throwaway file under `/tmp`, not in your Keychain.
+
 ```bash
 git clone https://github.com/abdulovia/sing-box-cascade && cd sing-box-cascade
-python3 -m pip install -r requirements-dev.txt
-ansible-galaxy collection install -r ansible/requirements.yml
-brew install sing-box                      # or put a release of sing-box onto your PATH
-make check                                 # every config, rendered with one-time secrets, passes `sing-box check`
-make chain-test                            # the whole chain on loopback: about four minutes, needs Internet
-make test                                  # unit tests: fakes, no network
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt   # ansible-core and the other tools
+.venv/bin/ansible-galaxy collection install -r ansible/requirements.yml
+brew install sing-box                          # or put a release of sing-box onto your PATH
+make test                                      # unit tests: fakes, no network, half a minute
+make check                                     # every config, rendered with one-time secrets, passes `sing-box check`
+make chain-test                                # the whole chain on loopback: about four minutes, needs Internet
 ```
+
+Every `make` target uses the venv on its own — nothing to activate. Python 3.9 or newer is enough, the one that
+comes with macOS works. On Linux `make test` runs as well; `make check` and `make chain-test` need macOS.
 
 `make chain-test` starts five sing-box processes and the real agent on your machine and proves the parts that are
 hard to check in production: the failover to the second entry, the switch to Hysteria2 when Reality is cut and the
@@ -71,23 +82,33 @@ return, the WireGuard leg and the DNS split of the entry.
 
 ## Deploy your own
 
-You need: macOS as the controller with `sing-box` on it, `ansible-core` ≥ 2.14 and OpenSSH ≥ 8.4; two cheap VPS
-inside the country at **different** providers and one abroad (Ubuntu or Debian, root access); a Mac as the client;
-for a phone, the AmneziaVPN app.
+You need:
+
+- a Mac as the controller, with [Homebrew](https://brew.sh) and the venv from above (`ansible-core` ≥ 2.15 comes
+  with it); OpenSSH ≥ 8.4 is preinstalled;
+- `sing-box` on that Mac (`brew install sing-box`), and the Xcode command line tools for the QR codes of the phone
+  (`xcode-select --install`);
+- two cheap VPS inside the country at **different** providers and one abroad (Ubuntu or Debian, root access);
+- a Mac as the client; for a phone, the AmneziaVPN app.
 
 ```bash
-./install.sh                                        # pb, pb-askpass, cascade-agent → ~/.local/bin
-pb add entry-a --provider <provider> --region <region>
-pb add exit-1  --provider <provider> --region <region> --jump entry-a
-pb add entry-b --provider <provider> --region <region>
+./install.sh                                        # pb, pb-askpass, cascade-agent → ~/.local/bin, then pb init
+export PATH="$HOME/.local/bin:$PATH"                # add this line to ~/.zshrc if the directory is new there
+pb add entry-a                                      # asks for the address and the access method; the password is not echoed
+pb add entry-b
+pb add exit-1                                       # no --jump yet: the exit's address gets a pre-check first
+pb ssh exit-1 'curl -s -o /dev/null -w "%{http_code}\n" https://api.openai.com/v1/models'   # 401 is good, 403 — change the IP
+pb set exit-1 jump entry-a
 cp examples/cascade.yml .                           # your topology, git-ignored
 cp ansible/inventory/hosts.example.ini ansible/inventory/hosts.ini
-make secrets && make exit && make entry && make client && make client-reload
+make secrets && make exit && make entry && make client
+make client-start                                   # first deployment; after every later change: make client-reload
 make verify && make verify-failover && make verify-hy2
 ```
 
-The order matters, and the exit address gets a pre-check before anything is configured: the step-by-step guide
-with all the reasons is [docs/deploy.md](docs/deploy.md).
+The order matters, `make exit` lets the exit accept SSH only from the addresses of the entries (check them once
+before it), and the exit address gets its pre-check before anything is configured: the step-by-step guide with all
+the reasons is [docs/deploy.md](docs/deploy.md).
 
 ## Safety model in five lines
 
@@ -95,8 +116,8 @@ with all the reasons is [docs/deploy.md](docs/deploy.md).
   repository holds templates and examples only — your inventory and topology are git-ignored.
 - Addresses **and the ports of every leg** are secrets: together with providers and dates they let someone find
   and probe the live servers.
-- `pb` never prints them: ssh runs with a temporary config, stderr is scrubbed, secrets travel through stdin and
-  the environment — never argv.
+- `pb` never prints them: ssh runs with a temporary config and its stderr is scrubbed; the kit's own commands
+  hand secrets over through stdin and the environment, not argv.
 - `make leak-scan` compares the working tree and the whole git history with the real secrets and a personal deny
   list kept outside the repository.
 - What this protects, what it does not, and the rules for AI agents: [docs/threat-model.md](docs/threat-model.md).
@@ -112,7 +133,14 @@ with all the reasons is [docs/deploy.md](docs/deploy.md).
 | Threat model and the rules | [docs/threat-model.md](docs/threat-model.md) | [docs/ru/threat-model.md](docs/ru/threat-model.md) |
 | What is known about the blocking | [docs/censorship-notes.md](docs/censorship-notes.md) | [docs/ru/censorship-notes.md](docs/ru/censorship-notes.md) |
 | Architecture decision records | [docs/decisions/](docs/decisions/) | [docs/ru/decisions/](docs/ru/decisions/) |
+| Security policy | [SECURITY.md](SECURITY.md) | |
+| Changelog | [CHANGELOG.md](CHANGELOG.md) | |
 | Contributing | [CONTRIBUTING.md](CONTRIBUTING.md) | |
+
+## Questions, bugs, ideas
+
+Open an [issue](https://github.com/abdulovia/sing-box-cascade/issues) — there are templates for a bug report and
+for a proposal. A security problem goes through [SECURITY.md](SECURITY.md), never through a public issue.
 
 ## Repository layout
 

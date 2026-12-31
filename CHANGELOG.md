@@ -46,6 +46,20 @@ First public release.
 - The configuration of sshd is validated before sshd is restarted with it.
 - `make client` stays on the Mac: a client-only run no longer opens ssh to the servers, so the profile can
   be rendered while an entry is down.
+- The dry run (`make check`, `make chain-test`) keeps its one-time secrets in a throwaway file instead of the
+  login Keychain.
+- The kit runs with ansible-core 2.15 as well: a conditional of the `cascade_facts` role used a form that older
+  cores reject.
+- `pb set <alias> ssh_key` accepts only a passphrase-less key, like `pb add`, and stores it the way ssh expects.
+- `pb --help` no longer shows the two internal commands that ssh calls.
+- `pb add --password-stdin` asks for the password without echo when it is run at a terminal.
+- `leak_scan.py` exits with 2 when the check itself could not run — as its documentation says.
+- Every `make` target finds the venv of the clone and the `pb` installed by `install.sh` without any PATH
+  setup; `install.sh` prints the line that puts `~/.local/bin` onto the PATH.
+- The quick start follows the guide: a venv instead of a system-wide `pip install`, the exit address gets its
+  pre-check before the exit is reachable only through the entry, the first deployment starts the client with
+  `make client-start`, and the address of every entry is checked once before `make exit` closes the exit's
+  firewall.
 
 [Unreleased]: https://github.com/abdulovia/sing-box-cascade/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/abdulovia/sing-box-cascade/releases/tag/v0.1.0

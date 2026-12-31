@@ -15,7 +15,7 @@ the live servers. The kit treats the following as secret:
 |---|---|---|
 | Private keys, SSH passwords | Keychain: `<alias>/ssh_key`, `<alias>/ssh_pass` | Direct access to the servers |
 | IP addresses of the servers | Keychain: `<alias>/ip` | They identify live machines on specific networks; a leaked address invites scanning and probing, and pins the server to a provider and a network |
-| Ports of every leg | `pb kv`: `cascade/entries/<alias>/port_reality`, `…/hy2_port`, `…/wg_port`, `cascade/exit/ss_port` | An address plus a port is the full connection surface of a leg; a port without an address is useless, a port with one is a target |
+| Ports of every leg | `pb kv`: `cascade/entries/<alias>/port_reality`, `…/hy2_port`, `…/wg_port`, `cascade/exit/ss_port`, `cascade/exit/reality_port` | An address plus a port is the full connection surface of a leg; a port without an address is useless, a port with one is a target |
 | UUIDs and short_ids | `pb kv`: `cascade/exit/uuid`, `cascade/exit/reality_short_id`, `cascade/devices/<dev>/uuid` | These are the credentials of the proxy protocols themselves |
 | Reality and WireGuard keys | `pb kv`: `cascade/entries/<alias>/reality`, `cascade/devices/<dev>/wg` | Full use of the legs they belong to |
 | Operational metadata | Known to you, kept out of public text: which providers the servers were bought from, when, from which network they are managed | Combined with a leaked address or port it tells a third party exactly whom to pressure and where the rest of the fleet probably sits |
@@ -66,7 +66,7 @@ screenshots.
     `PB_LEAK_DENYLIST`) — provider names, networks, and other terms that must never appear in public;
   - every blob reachable from any ref, plus the author, committer, and message of every commit.
 
-  The last line of the report, with `<n>` standing for the counts of the machine it runs on:
+  The first line of the report, with `<n>` standing for the counts of the machine it runs on:
 
   ```text
   secrets: <n>, deny-list terms: <n>, sources: <n> — hits: 0

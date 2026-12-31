@@ -152,9 +152,8 @@ mux и отказ от Vision ([net4people/bbs #546](https://github.com/net4peop
 `sing-box generate`), `short_id`, `ss_password`, `password`, `port` (случайный 20000–60000),
 `selfsigned` (ECC P-256, 10 лет, для Hysteria2). Генерация идемпотентна — `created`/`exists`, — а
 `--force` ротирует один секрет, после чего затронутые `make entry`/`make exit`/`make client`
-перерендеривают конфиги. Перед любым коммитом — и повторно перед каждым push, хуком, — `make
-leak-scan` сверяет рабочее дерево (и всю историю git) со значениями секретов и адресами серверов — в
-памяти, без печати.
+перерендеривают конфиги. Перед каждым push — хуком, если установлен `make hooks`, — `make leak-scan` сверяет рабочее
+дерево (и всю историю git) со значениями секретов и адресами серверов — в памяти, без печати.
 
 Порядок `cascade_entries` в вашем файле топологии — это приоритет ноги A.
 
@@ -206,7 +205,7 @@ inventory/servers.example.json  # форма pb-индекса (только н�
 | `make agent-status` / `make agent-select` / `make agent-stop` | состояние агента; ручной выбор `reality`/`hy2`; выгрузить до следующего `make client` |
 | `make agent-errors` | поток ошибок клиента с подменёнными адресами и портами |
 | `make soak-report` | сводка журнала soak-наблюдения: время по ногам, ошибки, события DOWN/UP |
-| `make verify` | проверки V1–V6 и V10 (docs/verification.md) |
+| `make verify` | проверки V1–V6 и V10 ([docs/verification.md](verification.md)) |
 | `make verify-failover` | добавляет V7 (нога B) и V8 (основной вход лежит) |
 | `make verify-hy2` | добавляет V9 (Reality закрыт → Hysteria2 → возврат; до ~10 минут) |
 | `make verify-wg` | нога WireGuard из текущей сети (для телефона дома), около 4 минут |
@@ -264,4 +263,4 @@ WireGuard — нога A **только внутри страны**: чисты�
 провайдеры в сетях с цензурой режут его либо сразу, либо через минуту-две после установления
 сессии. Дома, по домашнему Wi-Fi страны с цензурой, он работает и служит дешёвым вариантом по
 умолчанию для телефона; рассчитывать на него через границу нельзя. Использовать только после того,
-как `make verify-wg` докажет ногу из вашей домашней сети (docs/verification.md).
+как `make verify-wg` докажет ногу из вашей домашней сети ([docs/verification.md](verification.md)).

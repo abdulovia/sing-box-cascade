@@ -1,5 +1,10 @@
 # sing-box-cascade
 
+[![CI](https://github.com/abdulovia/sing-box-cascade/actions/workflows/ci.yml/badge.svg)](https://github.com/abdulovia/sing-box-cascade/actions/workflows/ci.yml)
+[![Render and chain test](https://github.com/abdulovia/sing-box-cascade/actions/workflows/render.yml/badge.svg)](https://github.com/abdulovia/sing-box-cascade/actions/workflows/render.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![последний релиз](https://img.shields.io/github/v/release/abdulovia/sing-box-cascade)](https://github.com/abdulovia/sing-box-cascade/releases)
+
 **Двуххоповый прокси-каскад** для сетей с цензурой, который разворачивается Ansible'ом за несколько команд, —
 вместе с `pb`, **брокером доступа** на основе связки ключей macOS: вы и ваши AI-агенты работаете с серверами так,
 что ни IP-адрес, ни пароль не попадают на экран, в аргументы командной строки или в лог.
@@ -9,7 +14,7 @@
 на выходной VPS за рубежом; со стороны дома выход не используется вовсе. В документации — пример с входом в
 России и выходом в Казахстане; ему безразлично, какие страны будут вашими.
 
-[English](README.md)
+[English](README.md) · Термины — Reality, mux, нога A и нога B — в [docs/ru/architecture.md](docs/ru/architecture.md)
 
 ## Как это устроено
 
@@ -55,15 +60,21 @@
 
 ## Попробовать без серверов
 
+На Mac — управляющая машина кита это Mac. Ничего вашего не трогается: сервер не нужен, а одноразовые секреты
+сухого прогона живут во временном файле под `/tmp`, не в вашей связке ключей.
+
 ```bash
 git clone https://github.com/abdulovia/sing-box-cascade && cd sing-box-cascade
-python3 -m pip install -r requirements-dev.txt
-ansible-galaxy collection install -r ansible/requirements.yml
-brew install sing-box                      # или положите релиз sing-box в PATH
-make check                                 # каждый конфиг, отрендеренный с одноразовыми секретами, проходит `sing-box check`
-make chain-test                            # весь каскад на loopback: около четырёх минут, нужен интернет
-make test                                  # юнит-тесты: фейки, без сети
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt   # ansible-core и остальные инструменты
+.venv/bin/ansible-galaxy collection install -r ansible/requirements.yml
+brew install sing-box                          # или положите релиз sing-box в PATH
+make test                                      # юнит-тесты: фейки, без сети, полминуты
+make check                                     # каждый конфиг, отрендеренный с одноразовыми секретами, проходит `sing-box check`
+make chain-test                                # весь каскад на loopback: около четырёх минут, нужен интернет
 ```
+
+Каждая цель `make` сама берёт venv — активировать ничего не нужно. Хватит Python 3.9 или новее; подойдёт и тот,
+что идёт с macOS. На Linux работает `make test`; для `make check` и `make chain-test` нужен macOS.
 
 `make chain-test` поднимает на вашей машине пять процессов sing-box и настоящий агент и проверяет то, что в
 эксплуатации проверить трудно: переход на второй вход, переключение на Hysteria2 при обрыве Reality и возврат,
@@ -71,23 +82,33 @@ make test                                  # юнит-тесты: фейки, б
 
 ## Развернуть своё
 
-Понадобится: Mac как управляющая машина с `sing-box` на нём, `ansible-core` ≥ 2.14 и OpenSSH ≥ 8.4; два дешёвых
-VPS внутри страны у **разных** хостеров и один за рубежом (Ubuntu или Debian, root); Mac как клиент; для
-телефона — приложение AmneziaVPN.
+Понадобится:
+
+- Mac как управляющая машина, с [Homebrew](https://brew.sh) и venv из раздела выше (`ansible-core` ≥ 2.15 ставится
+  вместе с ним); OpenSSH ≥ 8.4 уже есть в системе;
+- `sing-box` на этом Mac (`brew install sing-box`) и Command Line Tools Xcode — для QR-кодов телефона
+  (`xcode-select --install`);
+- два дешёвых VPS внутри страны у **разных** хостеров и один за рубежом (Ubuntu или Debian, root);
+- Mac как клиент; для телефона — приложение AmneziaVPN.
 
 ```bash
-./install.sh                                        # pb, pb-askpass, cascade-agent → ~/.local/bin
-pb add entry-a --provider <provider> --region <region>
-pb add exit-1  --provider <provider> --region <region> --jump entry-a
-pb add entry-b --provider <provider> --region <region>
+./install.sh                                        # pb, pb-askpass, cascade-agent → ~/.local/bin, затем pb init
+export PATH="$HOME/.local/bin:$PATH"                # добавьте эту строку в ~/.zshrc, если каталога нет в PATH
+pb add entry-a                                      # спросит адрес и способ доступа; пароль при вводе не виден
+pb add entry-b
+pb add exit-1                                       # пока без --jump: адрес выхода сначала проверяется
+pb ssh exit-1 'curl -s -o /dev/null -w "%{http_code}\n" https://api.openai.com/v1/models'   # 401 — хорошо, 403 — смените IP
+pb set exit-1 jump entry-a
 cp examples/cascade.yml .                           # ваша топология, игнорируется git
 cp ansible/inventory/hosts.example.ini ansible/inventory/hosts.ini
-make secrets && make exit && make entry && make client && make client-reload
+make secrets && make exit && make entry && make client
+make client-start                                   # первое развёртывание; после каждого следующего изменения: make client-reload
 make verify && make verify-failover && make verify-hy2
 ```
 
-Порядок важен, а адрес выхода проверяется заранее, до какой-либо настройки: пошаговое руководство со всеми
-причинами — [docs/ru/deploy.md](docs/ru/deploy.md).
+Порядок важен; после `make exit` выход принимает SSH только с адресов входов (сверьте их один раз до этого); адрес
+выхода проверяется заранее, до какой-либо настройки. Пошаговое руководство со всеми причинами —
+[docs/ru/deploy.md](docs/ru/deploy.md).
 
 ## Модель безопасности в пяти строках
 
@@ -95,8 +116,8 @@ make verify && make verify-failover && make verify-hy2
   шаблоны и примеры; ваш inventory и топология игнорируются git.
 - Адреса **и порты всех ног** — секреты: вместе с хостерами и датами они позволяют найти и прощупать рабочие
   серверы.
-- `pb` их не печатает: ssh запускается с временным конфигом, stderr чистится, секреты идут через stdin и
-  окружение — никогда через аргументы командной строки.
+- `pb` их не печатает: ssh запускается с временным конфигом, его stderr чистится; собственные команды кита
+  передают секреты через stdin и окружение, а не через аргументы командной строки.
 - `make leak-scan` сверяет рабочее дерево и всю историю git с настоящими секретами и личным стоп-листом, который
   хранится вне репозитория.
 - Что это защищает, что нет и как работать AI-агентам: [docs/ru/threat-model.md](docs/ru/threat-model.md).
@@ -112,7 +133,14 @@ make verify && make verify-failover && make verify-hy2
 | Модель угроз и правила | [docs/ru/threat-model.md](docs/ru/threat-model.md) | [docs/threat-model.md](docs/threat-model.md) |
 | Что известно о блокировках | [docs/ru/censorship-notes.md](docs/ru/censorship-notes.md) | [docs/censorship-notes.md](docs/censorship-notes.md) |
 | Реестр архитектурных решений | [docs/ru/decisions/](docs/ru/decisions/) | [docs/decisions/](docs/decisions/) |
+| Политика безопасности | | [SECURITY.md](SECURITY.md) |
+| Журнал изменений | | [CHANGELOG.md](CHANGELOG.md) |
 | Участие в разработке | | [CONTRIBUTING.md](CONTRIBUTING.md) |
+
+## Вопросы, ошибки, идеи
+
+Заведите [issue](https://github.com/abdulovia/sing-box-cascade/issues) — есть шаблоны для сообщения об ошибке и
+для предложения. Проблема безопасности — только через [SECURITY.md](SECURITY.md), не через публичный issue.
 
 ## Структура репозитория
 

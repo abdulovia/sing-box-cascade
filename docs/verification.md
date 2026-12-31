@@ -7,7 +7,7 @@ daily use. The design constraints these checks protect are in
 
 ## `make chain-test` — the whole chain without servers
 
-Runs the dry-run configs of `make check` (one-time secrets of a separate Keychain service — no
+Runs the dry-run configs of `make check` (one-time secrets of a throwaway fake Keychain — no
 servers and no real `pb` index needed) as local sing-box processes on loopback: the exit, both
 entries, the client, all on this Mac. The leg A agent is the **real** `bin/cascade-agent`, started
 against the test client with shortened pauses (cooldown of seconds instead of minutes) — the same
@@ -48,7 +48,7 @@ in memory instead. The client must be running, and `pb doctor` must be green.
 |---|---|---|---|---|
 | V1 | Reality self-test (`reality_selftest.py`): a temporary client built on the entry's own config, loopback, both modes (mux and Vision) | on every entry | `RESULT OK` per entry | none of the provider's TLS budget — loopback never leaves the server |
 | V2 | `cdn-cgi/trace` through the cascade | Mac, via the local proxy | `loc=KZ` (`cascade_expect_country`) | a few requests |
-| V3 | OpenAI `/v1/models` without a key | Mac, via the local proxy | **401**; 403 = the exit IP is not accepted → change the exit IP, or use the optional egress ([docs/architecture.md](architecture.md#exit)) | one request |
+| V3 | OpenAI `/v1/models` without a key | Mac, via the local proxy | **401**; 403 = the exit IP is not accepted → change the exit IP, or use the optional egress ([docs/architecture.md](architecture.md)) | one request |
 | V4 | Country and org by `ipinfo.io` | Mac, via the local proxy | starts with `KZ`; the answer is filtered to country and org — the IP is never printed | one request |
 | V5 | RTT: client → each entry (`pb run <entry>/ip`), entry → exit (ping + mtr, hops masked); TCP reachability of the exit's leg B ports | Mac + entries | informational; both leg B ports open from each entry | tens of packets |
 | V5b | The `cascade` selector's current choice | Mac (Clash API) | `reality` — after V8/V9 it may legally still be `hy2` for minutes (the agent's cooldown) | none |
@@ -86,8 +86,8 @@ run it from the home network where the phone will actually use this leg, and onl
 | After replacing the exit or an entry (the runbook in [docs/deploy.md](deploy.md#runbook-replacing-the-exit-or-an-entry-with-a-new-vps)) | the same verify sequence as after a fresh deploy |
 | Occasionally, in real use | `make agent-status`, `make soak-report`; `make verify-failover` every few weeks |
 
-`make chain-test` is safe to re-run any time; it touches nothing but `/tmp` and the dry-run
-Keychain service. With a single entry or a single device in the topology it skips scenarios 2 and 4
+`make chain-test` is safe to re-run any time; it touches nothing but `/tmp` and the
+rule-set cache `.cache/` inside the clone. With a single entry or a single device in the topology it skips scenarios 2 and 4
 with a `SKIP` line instead of failing.
 
 ## The soak
